@@ -17,6 +17,26 @@ def upload(text: str):
 
 
 class AnalysisSmokeTests(unittest.TestCase):
+    def test_overlap_csv_yields_and_counts(self) -> None:
+        path = Path(__file__).resolve().parents[1] / "sample_data/wafer_overlap.csv"
+        result = upload(path.read_text())
+        observed = [(w["wafer_id"], w["kpis"]["total_die"], w["kpis"]["fail_die"],
+                     w["kpis"]["yield"]) for w in result["wafers"]]
+        self.assertEqual(observed, [
+            ("A", 9, 4, 55.6), ("B", 8, 3, 62.5), ("C", 7, 2, 71.4), ("D", 2, 2, 0.0),
+        ])
+        self.assertEqual(sum(len(w["dies"]) for w in result["wafers"]), 30)
+        self.assertEqual(sum(w["kpis"]["inactive_die"] for w in result["wafers"]), 4)
+        self.assertEqual(sum(w["kpis"]["pass_die"] for w in result["wafers"]), 15)
+        self.assertEqual(sum(d["bin"] is None and d["status"] == "FAIL"
+                             for w in result["wafers"] for d in w["dies"]), 2)
+
+    def test_missing_coordinates_or_status_are_rejected(self) -> None:
+        for row in ("A,,1,FAIL", "A,0,,PASS", "A,0,1,"):
+            with self.subTest(row=row), self.assertRaises(HTTPException) as error:
+                upload(f"wafer_id,die_x,die_y,status\n{row}")
+            self.assertEqual(error.exception.status_code, 422)
+
     def test_bin_examples(self) -> None:
         root = Path(__file__).resolve().parents[1]
         result = upload((root / "sample_data/wafer_bins.csv").read_text())

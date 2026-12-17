@@ -15,6 +15,37 @@
 - 분석 통계 CSV 다운로드 및 데모 CSV 다운로드
 - API 장애 시에도 화면 확인을 위한 프론트엔드 로컬 fallback 데이터
 
+## 2차 분석 기능 사용법
+
+[부분 중첩 예제 CSV](sample_data/wafer_overlap.csv)를 **Upload CSV**로 열고 왼쪽 메뉴에서 분석을 선택합니다. 중첩 지도, 여러 장의 Pareto, 수율 비교는 체크한 웨이퍼 목록을 공유하며 처음에는 전체가 선택됩니다. 현재 웨이퍼의 Pareto와 사분면 분석에는 상단 **Wafer** 선택기를 사용합니다. 지도의 상태·Bin 필터는 분석 분모에 영향을 주지 않습니다.
+
+- **Stacked Wafer Map**에서 FAIL 횟수와 불량률을 전환할 수 있습니다. 좌표에 마우스를 올리거나 클릭하면 해당 위치의 검사 웨이퍼 수와 FAIL 수, 불량률이 표시됩니다. CSV의 동일한 정수 (X, Y)를 이동·회전 없이 겹치며, 좌표가 없거나 INACTIVE인 웨이퍼는 해당 위치의 분모에서 제외합니다. 좌표 집합이 다르면 경고를 표시합니다. 물리적 원점·방향·Die 간격은 파일 간 일치 여부를 별도로 확인해야 합니다. 2회 이상 FAIL인 위치를 반복 목록에 표시하며 원인을 추정하지 않습니다.
+- **Bin Pareto**에서 **Current wafer**와 **Selected wafers**를 전환합니다. 막대는 Bin distribution의 Fail die 열을 대상 웨이퍼별로 더한 값이고, 선은 해당 범위 전체 FAIL 대비 누적 비율입니다. 누락된 Bin은 Unassigned로 묶고 실제 Bin 0과 구분합니다. 검사 유형명은 **Bin analysis**에서 입력합니다. 막대나 표의 Bin을 클릭하면 해당 FAIL이 있는 첫 웨이퍼에 FAIL·Bin 필터가 적용됩니다.
+- **Quadrant analysis**는 Core / Mid / Edge와 같은 활성 Die의 평균 좌표를 중심으로 삼습니다. X가 중심 이상이면 오른쪽, Y가 중심 이상이면 위쪽입니다. Q1은 우상, Q2는 좌상, Q3는 좌하, Q4는 우하이며 중심점은 Q1에만 포함됩니다. 행을 클릭하면 지도 필터가 초기화되고 해당 영역의 검사 Die가 강조됩니다.
+- **Yield comparison**에서 수율순으로 정렬하고 행을 클릭하면 해당 웨이퍼의 전체 지도가 열립니다. 수율은 PASS / (PASS + FAIL) × 100, 불량률은 FAIL / (PASS + FAIL) × 100입니다. 검사 수가 0이면 화면에 — 로 표시하고 정렬 시 맨 뒤에 둡니다. 기존 API와 통계 CSV의 미검사 수율 값은 호환성을 위해 0으로 유지합니다. 공정 합격 기준은 적용하지 않습니다.
+
+### 예제 검산
+
+예제 4장에는 헤더를 제외하고 30개 행이 있습니다. PASS 15개와 FAIL 11개를 합친 검사 수는 26개이며 INACTIVE 4개는 검사 수에서 제외합니다.
+
+| 확인할 화면 | 기대 결과 |
+| --- | --- |
+| 중첩 지도 | 반복 위치 4개. (0, 0)은 4장 중 3장 FAIL로 75%. (-1, 0)은 B가 INACTIVE이고 C에 좌표가 없어 2장 중 2장 FAIL로 100% |
+| 전체 Pareto | Bin 7, 8, 0, Unassigned 순으로 4, 3, 2, 2개. 누적 36.4%, 63.6%, 81.8%, 100% |
+| A의 사분면 | 중심 (0, 0). Q1부터 Q4까지 FAIL / 검사 수는 2/4, 1/2, 0/1, 1/2 |
+| 수율 오름차순 | D 0.0%, A 55.6%, B 62.5%, C 71.4% |
+
+### 분석 함수 입출력
+
+[`src/analytics.ts`](src/analytics.ts)는 React와 독립적으로 동작합니다. FastAPI가 검증한 웨이퍼의 `wafer_id`와 `dies` 배열을 사용합니다. 각 Die에는 정수 `x`, `y`, 정규화된 `status`, 정수 또는 `null`인 `bin`이 필요합니다. 웨이퍼 ID와 웨이퍼 내부 좌표는 각각 고유해야 합니다. 반환값은 JSON으로 직렬화할 수 있고, 백분율은 반올림 전 값이며 분모가 0이면 `null`입니다.
+
+| 함수 | 반환값 |
+| --- | --- |
+| `stackedWafer(wafers)` | 배치 차이 `layoutMismatch`, 좌표별 `cells`, 반복 위치 `repeated`. 각 위치는 x, y, pass, fail, tested, failRate 포함 |
+| `binPareto(wafers)` | 전체 FAIL 수 `failures`, Bin 누락 FAIL 수 `unassigned`, bin, fail, cumulativePct를 담은 `rows` |
+| `quadrantAnalysis(wafer)` | 중심 `center`와 id, pass, fail, tested, failRate를 담은 사분면별 `rows` |
+| `yieldComparison(wafers, order)` | wafer_id, pass, fail, tested, yieldPct 배열. order는 기본 `asc` 또는 `desc` |
+
 ## 1차 개선 기능 사용법
 
 1. **Upload CSV**에서 [8장 비교 예제](sample_data/wafer_bins.csv)를 엽니다. 첫 웨이퍼 `001`은 PASS 2개, FAIL 3개, INACTIVE 1개로 수율은 2/5 = 40.0%입니다.

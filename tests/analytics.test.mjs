@@ -87,6 +87,16 @@ for (const file of ['wafer_overlap', 'wafer_bins', 'wafer_demo']) {
     const wafers = [...groups.values()]
     const stack = stackedWafer(wafers)
     const pareto = binPareto(wafers)
+    if (file === 'wafer_overlap') {
+      assert.deepEqual(stack.repeated.map(p => [p.x, p.y, p.tested, p.fail]),
+        [[0, 0, 4, 3], [-1, 0, 2, 2], [0, -1, 3, 2], [0, 1, 2, 2]])
+      assert.deepEqual(pareto.rows.map(r => [r.bin, r.fail, r.cumulativePct.toFixed(1)]),
+        [[7, 4, '36.4'], [8, 3, '63.6'], [0, 2, '81.8'], [null, 2, '100.0']])
+      assert.deepEqual(yieldComparison(wafers).map(r => [r.wafer_id, r.yieldPct.toFixed(1)]),
+        [['D', '0.0'], ['A', '55.6'], ['B', '62.5'], ['C', '71.4']])
+      assert.deepEqual(quadrantAnalysis(wafers[0]).rows.map(r => [r.tested, r.fail]),
+        [[4, 2], [2, 1], [1, 0], [2, 1]])
+    }
     assert.equal(stack.cells.length, new Set(raw.map(d => [d.x, d.y].join(','))).size)
     for (const p of stack.cells) {
       const tested = raw.filter(d => d.x === p.x && d.y === p.y && d.status !== 'INACTIVE')
