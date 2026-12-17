@@ -1,19 +1,29 @@
 # Wafer Defect Analysis Dashboard
 
-반도체 웨이퍼 불량 분석을 위한 로컬 풀스택 대시보드입니다. CSV를 업로드하면 FastAPI가 유효성을 검사하고 pandas/NumPy로 수율, 방사형 구역, 공간 패턴을 계산합니다. 프론트엔드는 React + TypeScript + Tailwind CSS + Plotly로 웨이퍼맵과 분석 결과를 보여줍니다.
+반도체 웨이퍼 불량 분석 대시보드입니다. CSV를 업로드하면 FastAPI가 유효성을 검사하고 pandas/NumPy로 수율, 방사형 구역, 공간 패턴을 계산합니다. 프론트엔드는 React + TypeScript + Tailwind CSS + Plotly로 웨이퍼맵과 분석 결과를 보여줍니다.
 
 ## 현재 구현된 기능
 
 - CSV 업로드와 서버 측 형식·값 검증
 - PASS / FAIL / INACTIVE die 시각화
-- Plotly 확대, 이동, hover die 정보 확인
+- Plotly 확대, 이동, hover 및 클릭 선택, 선택한 Die의 좌표·판정·Bin 확인
+- 상태 및 Bin 필터, Bin별 색상·개수·비율·불량 개수, 사용자 검사 유형명
 - 전체 die, 정상 die, 불량 die, 비활성 die, 수율, 불량률 KPI
 - 규칙 기반 `Edge ring`, `Center cluster`, `Scratch / line`, `Localized cluster` 후보 분석
 - 규칙 점수는 공간 규칙의 heuristic signal strength이며 AI 확률·정확도가 아님을 명시
-- 규칙 엔진 결과와 향후 AI 모델 연결 상태를 UI에서 분리 표시
-- 여러 wafer를 하나의 CSV로 업로드하고 비교 테이블에서 wafer 전환
+- 한 파일의 여러 웨이퍼를 4장 또는 8장씩 비교하고 단일 웨이퍼로 전환
 - 분석 통계 CSV 다운로드 및 데모 CSV 다운로드
 - API 장애 시에도 화면 확인을 위한 프론트엔드 로컬 fallback 데이터
+
+## 1차 개선 기능 사용법
+
+1. **Upload CSV**에서 [8장 비교 예제](sample_data/wafer_bins.csv)를 엽니다. 첫 웨이퍼 `001`은 PASS 2개, FAIL 3개, INACTIVE 1개로 수율은 2/5 = 40.0%입니다.
+2. **Wafer Map**에서 Die를 클릭하면 지도 아래에 선택한 Die의 정보가 표시됩니다. 휠로 확대하고 드래그로 이동합니다. 더블클릭하면 전체 좌표 범위로 돌아갑니다.
+3. **Bin analysis**의 Test type에 검사 유형명을 입력하고 지도에서 **Bin** 색상 모드를 선택합니다. 이름은 사용자가 입력한 라벨이며 측정값이나 불량 원인을 추정하지 않습니다. 현재 파일 내 모든 웨이퍼에서 같은 번호에 적용되고, 다른 파일이나 데모를 불러오거나 새로고침하면 초기화됩니다.
+4. 상태 버튼은 중복 선택할 수 있습니다. Bin을 선택하면 두 조건을 모두 만족하는 Die만 표시됩니다. **Reset filters**로 모두 다시 표시합니다. 필터는 단일·비교 지도에만 적용됩니다. KPI, 규칙 신호, 구역 통계와 CSV 다운로드는 선택 웨이퍼 전체 기준입니다.
+5. **Compare wafers**에서 각 웨이퍼의 전체 수율과 불량 개수를 비교합니다. 5장 이상이면 4장/8장 보기와 페이지 이동을 사용합니다. 지도별 좌표 범위를 독립적으로 맞추므로 그림 크기는 물리적 크기를 뜻하지 않습니다. 상세 조회는 비교 카드, 상단 선택기 또는 **Wafer list**에서 웨이퍼를 선택합니다.
+
+Bin 비율은 각 Bin의 Die 수를 비활성 Die를 포함한 전체 행 수로 나눕니다. Fail die 열은 그중 FAIL인 수입니다. 수율·불량률 분모는 기존과 동일하게 PASS + FAIL입니다. Bin으로 PASS/FAIL을 추론하지 않습니다. AI 모델과 에이전트는 연결하지 않았습니다.
 
 ## CSV 입력 형식
 
@@ -22,12 +32,14 @@
 | 컬럼 | 타입 | 필수 | 설명 |
 | --- | --- | --- | --- |
 | `wafer_id` | string | 예 | 웨이퍼 식별자, 예: `WFR-0421` |
-| `die_x` | integer / numeric | 예 | 0 중심 die X 좌표 |
-| `die_y` | integer / numeric | 예 | 0 중심 die Y 좌표 |
+| `die_x` | integer | 예 | Die X 좌표 |
+| `die_y` | integer | 예 | Die Y 좌표 |
 | `status` | `PASS` / `FAIL` / `INACTIVE` | 예 | 전기적 검사 결과 |
 | `bin` | integer | 아니오 | 선택 hard-bin 코드 |
 
-`GOOD`, `OK`, `P`는 `PASS`로, `BAD`, `F`는 `FAIL`로 정규화됩니다. `wafer_id`는 비어 있을 수 없고, `die_x`·`die_y`는 정수여야 하며, 동일 wafer 안에서 좌표가 중복되면 업로드가 거부됩니다. 저장된 전체 데모 파일은 [`sample_data/wafer_demo.csv`](sample_data/wafer_demo.csv)이며, 실행 후 `http://127.0.0.1:8000/api/demo/csv`에서도 다시 받을 수 있습니다. 작은 업로드 테스트 입력은 [`work/test_upload.csv`](work/test_upload.csv)입니다.
+- `GOOD`, `OK`, `P`는 `PASS`로, `BAD`, `F`는 `FAIL`로, `NA`, `N/A`는 `INACTIVE`로 정규화됩니다. `wafer_id`의 선행 0을 보존합니다. 빈 ID, 중복 좌표(동일 웨이퍼), 유효하지 않은 좌표와 Bin은 거부합니다.
+- `bin` 열 또는 개별 값이 없으면 API는 `null`을 반환하며 화면에는 **Unassigned**로 표시합니다. 실제 `0`과 구별됩니다. 모든 Bin이 비어 있으면 상태 모드만 활성화됩니다.
+- 파일은 최대 20 MB, 500,000행입니다. 초과 시 일부 데이터로 분석하지 않고 HTTP 413을 반환합니다. [데모 파일](sample_data/wafer_demo.csv)은 `/api/demo/csv`에서도 받을 수 있습니다.
 
 ## 로컬 실행
 
@@ -58,12 +70,15 @@ pnpm dev
 
 ## 테스트
 
+Python 3.12, Node.js 22.18 이상에서 실행합니다. 프론트엔드 단위 테스트는 Node의 TypeScript 지원을 사용합니다.
+
 ```powershell
 python -m unittest backend.test_main -v
+pnpm test
 pnpm build
 ```
 
-확인한 smoke test 결과: 데모 4장, 4,228 die 생성/분석, KPI와 패턴 후보 반환, status alias 정규화, 필수 컬럼 누락·빈 wafer ID·소수 좌표·중복 좌표 거부. 브라우저에서도 `work/test_upload.csv`를 업로드해 수율 75.0%, active die 8, fail die 2가 표시되는 것을 확인했습니다. 백엔드 연결이 없을 때는 화면 상단에 `DEMO MODE`와 `Backend unavailable`을 표시하고 로컬 fallback을 실제 업로드 분석과 구분합니다.
+업로드 실패 시 기존 결과를 유지하고 오류를 표시합니다. 예제 데이터는 `DEMO MODE`, 서버 연결이 끊긴 로컬 미리보기는 `Backend unavailable`로 구분합니다. 로컬 미리보기에서는 규칙 점수와 구역 통계를 생성하지 않으며 분석 CSV 저장을 비활성화합니다.
 
 ## 배포 준비: Render + Vercel
 

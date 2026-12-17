@@ -1,14 +1,66 @@
+import asyncio
+import io
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
-from backend.main import _cors_origins, _make_demo_frame, analyze_frame
+from backend.main import _cors_origins, _make_demo_frame, analyze, analyze_frame
+
+
+def upload(text: str):
+    file = UploadFile(io.BytesIO(text.encode()), filename="example.csv")
+    return asyncio.run(analyze(file))
 
 
 class AnalysisSmokeTests(unittest.TestCase):
+    def test_bin_examples(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        result = upload((root / "sample_data/wafer_bins.csv").read_text())
+        self.assertEqual(len(result["wafers"]), 8)
+        self.assertEqual(result["kpis"]["fail_die"], 3)
+        self.assertEqual(result["kpis"]["yield"], 40)
+        with self.assertRaises(HTTPException) as error:
+            upload((root / "tests/invalid-bin.csv").read_text())
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_optional_bins_and_leading_zero_ids(self) -> None:
+        result = upload("wafer_id,die_x,die_y,status,bin\n001,110,0,P,0\n001,111,0,F,\n001,112,0,N/A,  \n1,110,0,FAIL,7")
+        self.assertEqual([w["wafer_id"] for w in result["wafers"]], ["001", "1"])
+        self.assertEqual([d["bin"] for d in result["dies"]], [0, None, None])
+        self.assertEqual(result["wafers"][1]["dies"][0]["bin"], 7)
+        self.assertEqual(result["kpis"]["yield"], 50)
+        self.assertEqual(result["kpis"]["inactive_die"], 1)
+
+    def test_status_only_upload_preserves_analysis(self) -> None:
+        frame = _make_demo_frame()
+        without_bins = upload(frame.drop(columns="bin").to_csv(index=False))
+        for old, new in zip(analyze_frame(frame)["wafers"], without_bins["wafers"], strict=True):
+            self.assertTrue(all(die["bin"] is None for die in new["dies"]))
+            for field in ("kpis", "patterns", "zones", "status_counts"):
+                self.assertEqual(old[field], new[field])
+
+    def test_invalid_bins_give_validation_errors(self) -> None:
+        for value in ("banana", "1.3", "inf", "9007199254740992"):
+            with self.subTest(value=value), self.assertRaises(HTTPException) as error:
+                upload(f"wafer_id,die_x,die_y,status,bin\nW1,0,0,FAIL,{value}")
+            self.assertEqual(error.exception.status_code, 422)
+            self.assertEqual(error.exception.detail["column"], "bin")
+
+    def test_large_fractional_and_nonfinite_coordinates(self) -> None:
+        for value in ("100000.1", "-inf"):
+            with self.subTest(value=value), self.assertRaises(HTTPException) as error:
+                upload(f"wafer_id,die_x,die_y,status\nW1,0,{value},PASS")
+            self.assertEqual(error.exception.status_code, 422)
+
+    def test_oversized_lot_cannot_return_partial_results(self) -> None:
+        with self.assertRaises(HTTPException) as error:
+            analyze_frame(pd.DataFrame(index=range(500_001)))
+        self.assertEqual(error.exception.status_code, 413)
+
     def test_demo_contains_multiple_wafers_and_kpis(self) -> None:
         result = analyze_frame(_make_demo_frame(), "demo.csv")
         self.assertEqual(len(result["wafers"]), 4)

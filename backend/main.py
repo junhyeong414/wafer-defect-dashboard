@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import math
 import os
-from collections import Counter, deque
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -72,6 +72,8 @@ def _make_demo_frame() -> pd.DataFrame:
 
 
 def _validate_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    if len(frame) > 500_000:
+        raise HTTPException(status_code=413, detail="CSV exceeds the 500,000 die limit. Split the file by wafer.")
     frame = frame.copy()
     missing = REQUIRED_COLUMNS - set(frame.columns)
     if missing:
@@ -83,14 +85,25 @@ def _validate_frame(frame: pd.DataFrame) -> pd.DataFrame:
         raise HTTPException(status_code=422, detail={"message": "wafer_id must not be blank", "row_count": int(blank_id_rows.sum())})
     frame["wafer_id"] = wafer_ids
     frame["status"] = frame["status"].map(_normalize_status)
-    for coordinate in ("die_x", "die_y"):
-        numeric = pd.to_numeric(frame[coordinate], errors="coerce")
-        if numeric.isna().any():
-            raise HTTPException(status_code=422, detail={"message": "Coordinates must be numeric", "column": coordinate, "row_count": int(numeric.isna().sum())})
-        non_integer = ~np.isclose(numeric, np.round(numeric))
-        if non_integer.any():
-            raise HTTPException(status_code=422, detail={"message": "Coordinates must be integers", "column": coordinate, "row_count": int(non_integer.sum())})
-        frame[coordinate] = numeric.astype(int)
+    for column in ("die_x", "die_y", "bin"):
+        if column not in frame:
+            continue
+        values = frame[column]
+        optional = column == "bin"
+        if optional:
+            values = values.replace(r"^\s*$", pd.NA, regex=True)
+        numeric = pd.to_numeric(values, errors="coerce")
+        invalid = ~np.isfinite(numeric) | (numeric.abs() > 2**53 - 1)
+        if optional:
+            invalid &= values.notna()
+        if invalid.any():
+            message = "Bin must be an integer or blank" if optional else "Coordinates must be numeric and within the safe integer range"
+            raise HTTPException(status_code=422, detail={"message": message, "column": column, "row_count": int(invalid.sum())})
+        fractional = numeric.notna() & (numeric != np.trunc(numeric))
+        if fractional.any():
+            message = "Bin must be an integer or blank" if optional else "Coordinates must be integers"
+            raise HTTPException(status_code=422, detail={"message": message, "column": column, "row_count": int(fractional.sum())})
+        frame[column] = numeric.astype("Int64" if optional else "int64")
 
     duplicate_rows = frame.duplicated(subset=["wafer_id", "die_x", "die_y"], keep=False)
     if duplicate_rows.any():
@@ -102,16 +115,14 @@ def _validate_frame(frame: pd.DataFrame) -> pd.DataFrame:
         raise HTTPException(status_code=422, detail={"message": "Unsupported status value", "values": invalid_status, "allowed": sorted(ALLOWED_STATUS)})
     if frame.empty:
         raise HTTPException(status_code=422, detail="CSV contains no usable die rows")
-    if len(frame) > 500_000:
-        frame = frame.head(500_000)
     return frame
 
 
 def schema_payload() -> list[dict[str, str]]:
     return [
         {"field": "wafer_id", "type": "string", "required": "yes", "description": "Wafer identifier, e.g. WFR-0421"},
-        {"field": "die_x", "type": "integer", "required": "yes", "description": "Die column coordinate, centered around 0"},
-        {"field": "die_y", "type": "integer", "required": "yes", "description": "Die row coordinate, centered around 0"},
+        {"field": "die_x", "type": "integer", "required": "yes", "description": "Die column coordinate (integer)"},
+        {"field": "die_y", "type": "integer", "required": "yes", "description": "Die row coordinate (integer)"},
         {"field": "status", "type": "PASS | FAIL | INACTIVE", "required": "yes", "description": "Electrical test result"},
         {"field": "bin", "type": "integer", "required": "no", "description": "Optional hard bin code"},
     ]
@@ -195,7 +206,9 @@ def analyze_frame(frame: pd.DataFrame, source_name: str = "demo") -> dict[str, A
         }
         dies = []
         for row in wafer_frame.itertuples(index=False):
-            dies.append({"x": int(row.die_x), "y": int(row.die_y), "status": row.status, "bin": int(getattr(row, "bin", 0) or 0)})
+            bin_code = getattr(row, "bin", None)
+            dies.append({"x": int(row.die_x), "y": int(row.die_y), "status": row.status,
+                         "bin": None if pd.isna(bin_code) else int(bin_code)})
         status_counts = [{"status": status.title(), "count": int((wafer_frame.status == status).sum())} for status in ["PASS", "FAIL", "INACTIVE"]]
         wafers.append({
             "wafer_id": str(wafer_id),
@@ -241,7 +254,8 @@ async def analyze(file: UploadFile = File(...), wafer_id: str | None = Query(def
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds the 20 MB upload limit")
     try:
-        frame = pd.read_csv(io.BytesIO(raw))
+        # Keep identifiers such as 001 and status aliases such as N/A intact.
+        frame = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Could not parse CSV: {exc}") from exc
     result = analyze_frame(frame, file.filename)

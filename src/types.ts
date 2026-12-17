@@ -4,7 +4,7 @@ export type Die = {
   x: number
   y: number
   status: DieStatus
-  bin: number
+  bin: number | null
 }
 
 export type Kpis = {
