@@ -17,6 +17,10 @@ export function dieColor(die: Die, options: MapOptions) {
   return options.byBin ? options.colors.get(die.bin)! : statusColors[die.status]
 }
 
+function inRegion(die: Die, center: { x: number; y: number }, region: Quadrant) {
+  return die.status !== 'INACTIVE' && quadrantOf(die, center) === region
+}
+
 export function DieMap({ wafer, options, names, region }: {
   wafer: Wafer
   options: MapOptions
@@ -50,8 +54,8 @@ export function DieMap({ wafer, options, names, region }: {
     text: visible.map(die => `X ${die.x} · Y ${die.y}<br>${die.status}<br>${binLabel(die.bin, {})}`),
     marker: {
       size: markerSize, color: visible.map(die => dieColor(die, options)),
-      opacity: center ? visible.map(die => die.status !== 'INACTIVE' && quadrantOf(die, center) === region ? 1 : 0.15) : 1,
-      line: { width: markerSize > 6 ? 0.6 : 0, color: 'white' },
+      opacity: center && region ? visible.map(die => inRegion(die, center, region) ? 1 : 0.12) : 1,
+      line: { width: markerSize > 6 ? 0.6 : 0, color: center ? '#334155' : 'white' },
     },
   }), [visible, options, markerSize, center, region])
   const axis = { showticklabels: false, zeroline: false, gridcolor: '#edf2f7' }
@@ -66,7 +70,10 @@ export function DieMap({ wafer, options, names, region }: {
         }, {
           type: visible.length > 5000 ? 'scattergl' : 'scatter', mode: 'markers', hoverinfo: 'skip',
           x: chosen ? [chosen.x] : [], y: chosen ? [chosen.y] : [],
-          marker: { size: Math.max(14, markerSize + 7), color: 'transparent', line: { width: 2.5, color: '#1d4ed8' } },
+          marker: {
+            size: Math.max(14, markerSize + 7), color: 'transparent', line: { width: 2.5, color: '#1d4ed8' },
+            opacity: chosen && center && region && !inRegion(chosen, center, region) ? 0.3 : 1,
+          },
         }]}
         layout={{
           ...size, margin: { l: 16, r: 16, t: 32, b: 16 }, showlegend: false,

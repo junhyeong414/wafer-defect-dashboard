@@ -13,11 +13,11 @@ type Props = {
   wafers: Wafer[]
   wafer: Wafer
   compare: boolean
-  setCompare: (value: boolean) => void
+  navigate: (view: 'map' | 'compare') => void
   select: (wafer: Wafer) => void
 }
 
-export function InspectionPanel({ view, wafers, wafer, compare, setCompare, select }: Props) {
+export function InspectionPanel({ view, wafers, wafer, compare, navigate, select }: Props) {
   const [region, setRegion] = useState<Quadrant | null>(null)
   useEffect(() => setRegion(null), [wafer, compare])
   const [filters, setFilters] = useState<Filters>(allDies)
@@ -31,7 +31,11 @@ export function InspectionPanel({ view, wafers, wafer, compare, setCompare, sele
     code !== null || wafers.some(w => w.dies.some(d => d.bin === null))), [colors, wafers])
 
   return <div className="min-w-0 space-y-5">
-    <AnalysisPanel view={view} wafers={wafers} wafer={wafer} names={names} close={() => setCompare(false)}
+    <AnalysisPanel view={view} wafers={wafers} wafer={wafer} names={names}
+      onOpenMap={quadrant => {
+        setRegion(quadrant ?? null)
+        navigate('map')
+      }}
       onWafer={w => {
         setFilters(allDies)
         setRegion(null)
@@ -43,20 +47,16 @@ export function InspectionPanel({ view, wafers, wafer, compare, setCompare, sele
         setByBin(hasBins)
         select(w)
       }}
-      onRegion={id => {
-        setFilters(allDies)
-        setRegion(id)
-        setCompare(false)
-      }} />
-    <section className="panel overflow-hidden">
+    />
+    <section id="map" tabIndex={-1} aria-labelledby="map-title" className="panel overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <div>
           <div className="eyebrow">Spatial signature</div>
-          <h2 className="mt-1 text-lg font-semibold">{compare ? 'Compare wafers' : 'Wafer map'}
+          <h2 id="map-title" className="mt-1 text-lg font-semibold">{compare ? 'Compare wafers' : 'Wafer map'}
             {!compare && <span className="font-mono text-sm font-normal text-slate-500"> / {wafer.wafer_id}</span>}
           </h2>
         </div>
-        <button className="button-secondary" onClick={() => setCompare(!compare)}>
+        <button className="button-secondary" onClick={() => navigate(compare ? 'map' : 'compare')}>
           {compare ? <><ScanSearch size={15} />Single wafer</> : <><Layers3 size={15} />Compare ({wafers.length})</>}
         </button>
       </div>

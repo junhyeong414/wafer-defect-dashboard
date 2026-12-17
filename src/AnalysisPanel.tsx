@@ -24,11 +24,10 @@ type Props = {
   names: BinNames
   onWafer: (w: Wafer) => void
   onBin: (bin: Bin, w: Wafer) => void
-  onRegion: (region: Quadrant) => void
-  close: () => void
+  onOpenMap: (region?: Quadrant) => void
 }
 
-export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onRegion, close }: Props) {
+export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onOpenMap }: Props) {
   const [ids, setIds] = useState(() => new Set(wafers.map(w => w.wafer_id)))
   const selected = useMemo(() => wafers.filter(w => ids.has(w.wafer_id)), [wafers, ids])
   const [currentOnly, setCurrentOnly] = useState(true)
@@ -46,7 +45,7 @@ export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onRe
           <button aria-pressed={currentOnly} onClick={() => setCurrentOnly(true)}>Current wafer</button>
           <button aria-pressed={!currentOnly} onClick={() => setCurrentOnly(false)}>Selected wafers</button>
         </div>}
-        <button className="button-secondary" onClick={close}><ArrowDown size={14} />Wafer map</button>
+        <button className="button-secondary" onClick={() => onOpenMap()}><ArrowDown size={14} />Wafer map</button>
       </div>
     </div>
     {multi && <div className="mb-4 rounded-xl border border-line bg-slate-50 p-3">
@@ -72,7 +71,7 @@ export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onRe
     {multi && !selected.length ? <p role="status">분석할 웨이퍼를 선택하세요.</p> : <>
       {view === 'stacked' && <StackedMap wafers={selected} />}
       {view === 'pareto' && <ParetoChart wafers={multi ? selected : single} names={names} onBin={onBin} />}
-      {view === 'quadrants' && <QuadrantChart wafer={wafer} onRegion={onRegion} />}
+      {view === 'quadrants' && <QuadrantChart wafer={wafer} onRegion={onOpenMap} />}
       {view === 'yields' && <YieldChart wafers={selected} onWafer={onWafer} />}
     </>}
   </section>

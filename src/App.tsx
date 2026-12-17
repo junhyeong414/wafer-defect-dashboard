@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
 import { isAnalysis } from './AnalysisPanel'
 import {
@@ -104,6 +104,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [mode, setMode] = useState<'demo' | 'uploaded' | 'local'>('local')
   const [compare, setCompare] = useState(false)
+  const focusMapAfterAnalysis = useRef(false)
   const wafers = useMemo(() => analysis.wafers.length ? analysis.wafers : [analysis], [analysis])
   const currentWafer = wafers.find(w => w.wafer_id === selectedWafer) ?? wafers[0]
   const isDemoMode = mode !== 'uploaded'
@@ -114,11 +115,22 @@ function App() {
     setActiveNav(id)
     if (id === 'map' || id === 'compare') setCompare(id === 'compare')
     if (isAnalysis(id)) setCompare(false)
+    focusMapAfterAnalysis.current = id === 'map' && isAnalysis(activeNav)
+    if (focusMapAfterAnalysis.current) return
     requestAnimationFrame(() => {
       const target = isAnalysis(id) ? 'analytics' : id === 'compare' ? 'map' : id
       document.getElementById(target)?.scrollIntoView({ block: 'start' })
     })
   }
+
+  // Wait for the analysis panel to unmount before positioning the single map.
+  useLayoutEffect(() => {
+    if (!focusMapAfterAnalysis.current || activeNav !== 'map' || compare) return
+    focusMapAfterAnalysis.current = false
+    const card = document.getElementById('map')
+    card?.focus({ preventScroll: true })
+    card?.scrollIntoView({ block: 'start' })
+  }, [activeNav, compare])
 
   function selectWafer(wafer: Wafer) {
     setSelectedWafer(wafer.wafer_id)
@@ -295,9 +307,9 @@ function App() {
               <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
-            <section id="map" className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
+            <section className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
               <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} wafers={wafers} compare={compare}
-                setCompare={value => navigate(value ? 'compare' : 'map')} select={selectWafer} />
+                navigate={navigate} select={selectWafer} />
 
               <div id="patterns" className={fullWidth ? 'grid gap-5 md:grid-cols-2' : 'space-y-5'}>
                 <div className="panel p-5 md:p-6">
