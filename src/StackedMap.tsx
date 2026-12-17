@@ -47,7 +47,8 @@ function Heatmap({ cells, metric, selected, onSelect }: {
     }
   }, [cells, width, height, metric])
   const type = cells.length > 5000 ? 'scattergl' : 'scatter'
-  const axis = { gridcolor: '#edf2f7', zerolinecolor: '#cbd5e1', tickformat: 'd', automargin: true }
+  const smallGrid = Math.max(data.xRange[1] - data.xRange[0], data.yRange[1] - data.yRange[0]) <= 8
+  const axis = { gridcolor: '#edf2f7', zerolinecolor: '#cbd5e1', automargin: true, dtick: smallGrid ? 1 : undefined }
   return <div className="min-w-0">
     <div ref={container} className="w-full">
       {width > 0 && <Plot
@@ -58,7 +59,7 @@ function Heatmap({ cells, metric, selected, onSelect }: {
         ]}
         layout={{
           width, height, margin: { t: 28, b: 50, l: 50, r: 18 }, showlegend: false,
-          dragmode: 'pan', uirevision: 'stack', font: { color: '#475569', size: 11 },
+          dragmode: 'pan', uirevision: [...data.xRange, ...data.yRange].join(','), font: { color: '#475569', size: 11 },
           xaxis: { ...axis, title: { text: 'Die X' }, range: [...data.xRange], scaleanchor: 'y' },
           yaxis: { ...axis, title: { text: 'Die Y' }, range: [...data.yRange] },
           hoverlabel: { bgcolor: 'white', font: { color: '#0f172a' } },

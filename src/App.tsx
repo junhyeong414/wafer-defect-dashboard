@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
+import { isAnalysis } from './AnalysisPanel'
 import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
   BarChart3,
+  ChartNoAxesCombined,
+  ChartColumnIncreasing,
+  Crosshair,
+  Layers,
   BookOpen,
   Check,
   Database,
@@ -78,6 +83,10 @@ const navigation = [
   { id: 'bins', label: 'Bin analysis', icon: BarChart3 },
   { id: 'patterns', label: 'Pattern Review', icon: Network },
   { id: 'compare', label: 'Compare wafers', icon: Layers3 },
+  { id: 'stacked', label: 'Stacked Wafer Map', icon: Layers },
+  { id: 'pareto', label: 'Bin Pareto', icon: ChartNoAxesCombined },
+  { id: 'quadrants', label: 'Quadrant analysis', icon: Crosshair },
+  { id: 'yields', label: 'Yield comparison', icon: ChartColumnIncreasing },
   { id: 'lot', label: 'Wafer list', icon: Database },
   { id: 'schema', label: 'CSV schema', icon: BookOpen },
 ]
@@ -98,13 +107,16 @@ function App() {
   const wafers = useMemo(() => analysis.wafers.length ? analysis.wafers : [analysis], [analysis])
   const currentWafer = wafers.find(w => w.wafer_id === selectedWafer) ?? wafers[0]
   const isDemoMode = mode !== 'uploaded'
+  const fullWidth = compare || isAnalysis(activeNav)
 
   function navigate(id: string) {
     setSidebarOpen(false)
     setActiveNav(id)
     if (id === 'map' || id === 'compare') setCompare(id === 'compare')
+    if (isAnalysis(id)) setCompare(false)
     requestAnimationFrame(() => {
-      document.getElementById(id === 'compare' ? 'map' : id)?.scrollIntoView({ block: 'start' })
+      const target = isAnalysis(id) ? 'analytics' : id === 'compare' ? 'map' : id
+      document.getElementById(target)?.scrollIntoView({ block: 'start' })
     })
   }
 
@@ -233,7 +245,10 @@ function App() {
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <label htmlFor="wafer-select" className="text-slate-500">Wafer</label>
               <select id="wafer-select" className="field max-w-[45vw] font-mono" value={selectedWafer}
-                onChange={e => selectWafer(wafers[e.target.selectedIndex])}>
+                onChange={e => {
+                  if (isAnalysis(activeNav)) setSelectedWafer(e.target.value)
+                  else selectWafer(wafers[e.target.selectedIndex])
+                }}>
                 {wafers.map(w => <option key={w.wafer_id} value={w.wafer_id}>{w.wafer_id}</option>)}
               </select>
               <button className="button-icon" title="Compare wafers" aria-label="Open comparison" onClick={() => navigate('compare')}><Layers3 size={16} /></button>
@@ -274,17 +289,17 @@ function App() {
             </div>}
 
             <section className="mt-8 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <KpiCard label="Yield" value={formatPercent(currentWafer.kpis.yield)} tone="mint" icon={<Gauge size={17} />} />
+              <KpiCard label="Yield" value={currentWafer.kpis.total_die ? formatPercent(currentWafer.kpis.yield) : '—'} tone="mint" icon={<Gauge size={17} />} />
               <KpiCard label="Active die" value={formatNumber(currentWafer.kpis.total_die)} delta={`${formatNumber(currentWafer.kpis.pass_die)} passing`} tone="cyan" icon={<Grid2X2 size={17} />} />
-              <KpiCard label="Fail die" value={formatNumber(currentWafer.kpis.fail_die)} delta={`${formatPercent(currentWafer.kpis.fail_rate)} of active`} tone="signal" icon={<AlertTriangle size={17} />} />
+              <KpiCard label="Fail die" value={formatNumber(currentWafer.kpis.fail_die)} delta={currentWafer.kpis.total_die ? `${formatPercent(currentWafer.kpis.fail_rate)} of active` : 'No active dies'} tone="signal" icon={<AlertTriangle size={17} />} />
               <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
-            <section id="map" className={`mt-5 grid gap-5 ${compare ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
-              <InspectionPanel key={revision} wafer={currentWafer} wafers={wafers} compare={compare}
+            <section id="map" className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
+              <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} wafers={wafers} compare={compare}
                 setCompare={value => navigate(value ? 'compare' : 'map')} select={selectWafer} />
 
-              <div id="patterns" className={compare ? 'grid gap-5 md:grid-cols-2' : 'space-y-5'}>
+              <div id="patterns" className={fullWidth ? 'grid gap-5 md:grid-cols-2' : 'space-y-5'}>
                 <div className="panel p-5 md:p-6">
                   <div className="flex items-start justify-between"><div><div className="eyebrow">Defect signature</div><h2 className="mt-1 text-lg font-semibold text-slate-900">Rule-based signals</h2><p className="mt-1 font-mono text-xs text-slate-500">{currentWafer.wafer_id}</p></div><span className="badge badge-orange"><FlaskConical size={12} />RULE SIGNAL</span></div>
                   <div className="mt-5 space-y-4">{currentWafer.patterns.map((pattern, index) => <PatternRow key={pattern.name} pattern={pattern} rank={index + 1} />)}</div>
@@ -337,7 +352,7 @@ function ZoneChart({ zones }: { zones: Wafer['zones'] }) {
 
 function WaferRow({ wafer, selected, onSelect }: { wafer: Wafer; selected: boolean; onSelect: () => void }) {
   const pattern = wafer.patterns[0]
-  return <tr onClick={onSelect} className={`cursor-pointer border-b border-line/70 text-xs transition hover:bg-slate-50 ${selected ? 'bg-blue-50/60' : ''}`}><td className="py-3.5 pl-1"><div className="flex items-center gap-2.5"><span className={`h-1.5 w-1.5 rounded-full ${selected ? 'bg-signal shadow-[0_0_8px_#2563eb]' : 'bg-slate-400'}`} /><span className={selected ? 'font-mono text-signal' : 'font-mono text-slate-700'}>{wafer.wafer_id}</span></div></td><td className="py-3.5 font-mono text-emerald-700">{formatPercent(wafer.kpis.yield)}</td><td className="py-3.5 font-mono text-slate-700">{wafer.kpis.fail_die}</td><td className="py-3.5 text-slate-500">{pattern?.name || '—'}</td><td className="py-3.5 pr-1 text-right"><button className="font-semibold text-signal" aria-label={`Open ${wafer.wafer_id}`}>{selected ? 'Selected' : 'Open'}</button></td></tr>
+  return <tr onClick={onSelect} className={`cursor-pointer border-b border-line/70 text-xs transition hover:bg-slate-50 ${selected ? 'bg-blue-50/60' : ''}`}><td className="py-3.5 pl-1"><div className="flex items-center gap-2.5"><span className={`h-1.5 w-1.5 rounded-full ${selected ? 'bg-signal shadow-[0_0_8px_#2563eb]' : 'bg-slate-400'}`} /><span className={selected ? 'font-mono text-signal' : 'font-mono text-slate-700'}>{wafer.wafer_id}</span></div></td><td className="py-3.5 font-mono text-emerald-700">{wafer.kpis.total_die ? formatPercent(wafer.kpis.yield) : '—'}</td><td className="py-3.5 font-mono text-slate-700">{wafer.kpis.fail_die}</td><td className="py-3.5 text-slate-500">{pattern?.name || '—'}</td><td className="py-3.5 pr-1 text-right"><button className="font-semibold text-signal" aria-label={`Open ${wafer.wafer_id}`}>{selected ? 'Selected' : 'Open'}</button></td></tr>
 }
 
 export default App

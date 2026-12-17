@@ -44,6 +44,7 @@ export function ParetoChart({ wafers, names, onBin }: {
             yaxis: { title: { text: 'FAIL (Die)' }, rangemode: 'tozero', fixedrange: true,
               gridcolor: '#e2e8f0', dtick: rows[0].fail < 8 ? 1 : undefined },
             yaxis2: { title: { text: 'Cumulative (%)' }, overlaying: 'y', side: 'right',
+              tickmode: 'array', tickvals: [0, 25, 50, 75, 100],
               range: [0, 105], fixedrange: true, showgrid: false },
           }}
           style={{ width: '100%', height: 335 }} useResizeHandler config={{ displayModeBar: false }}
@@ -88,12 +89,12 @@ export function QuadrantChart({ wafer, onRegion }: {
   </>
 }
 
-function Bar({ value, color }: { value: number | null; color: string }) {
+function Bar({ value, color, display = value }: { value: number | null; color: string; display?: number | null }) {
   return <span className="flex items-center gap-3">
     <span className="h-3 flex-1 overflow-hidden rounded bg-slate-100">
       <span className="block h-full rounded" style={{ background: color, width: (value ?? 0) + '%' }} />
     </span>
-    <span className="w-14 text-right font-mono">{format(value)}</span>
+    <span className="w-14 text-right font-mono">{format(display)}</span>
   </span>
 }
 
@@ -116,7 +117,7 @@ export function YieldChart({ wafers, onWafer }: { wafers: Wafer[]; onWafer: (w: 
           const wafer = lookup.get(r.wafer_id)!
           return <button key={r.wafer_id} className="chart-row yield-row" onClick={() => onWafer(wafer)}>
             <span className="font-mono text-signal">{r.wafer_id}</span>
-            <Bar value={r.yieldPct} color="#3975e8" />
+            <Bar value={r.yieldPct} display={r.tested ? wafer.kpis.yield : null} color="#3975e8" />
             <span>{r.fail}</span><span>{r.tested}</span>
           </button>
         })}

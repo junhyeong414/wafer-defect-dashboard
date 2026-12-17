@@ -5,8 +5,11 @@ import type { MapOptions } from './DieMap'
 import { allDies, binLabel, binSummary, lotColors, mapBounds, statuses, statusColors, visibleDies } from './inspection'
 import type { BinNames, Filters } from './inspection'
 import type { Wafer } from './types'
+import { AnalysisPanel } from './AnalysisPanel'
+import type { Quadrant } from './analytics'
 
 type Props = {
+  view: string
   wafers: Wafer[]
   wafer: Wafer
   compare: boolean
@@ -14,7 +17,9 @@ type Props = {
   select: (wafer: Wafer) => void
 }
 
-export function InspectionPanel({ wafers, wafer, compare, setCompare, select }: Props) {
+export function InspectionPanel({ view, wafers, wafer, compare, setCompare, select }: Props) {
+  const [region, setRegion] = useState<Quadrant | null>(null)
+  useEffect(() => setRegion(null), [wafer, compare])
   const [filters, setFilters] = useState<Filters>(allDies)
   const [byBin, setByBin] = useState(false)
   const [names, setNames] = useState<BinNames>({})
@@ -26,6 +31,23 @@ export function InspectionPanel({ wafers, wafer, compare, setCompare, select }: 
     code !== null || wafers.some(w => w.dies.some(d => d.bin === null))), [colors, wafers])
 
   return <div className="min-w-0 space-y-5">
+    <AnalysisPanel view={view} wafers={wafers} wafer={wafer} names={names} close={() => setCompare(false)}
+      onWafer={w => {
+        setFilters(allDies)
+        setRegion(null)
+        select(w)
+      }}
+      onBin={(bin, w) => {
+        setFilters({ statuses: ['FAIL'], bin })
+        setRegion(null)
+        setByBin(hasBins)
+        select(w)
+      }}
+      onRegion={id => {
+        setFilters(allDies)
+        setRegion(id)
+        setCompare(false)
+      }} />
     <section className="panel overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <div>
@@ -59,7 +81,8 @@ export function InspectionPanel({ wafers, wafer, compare, setCompare, select }: 
           <option value="all">All bins</option>
           {codes.map(bin => <option key={String(bin)} value={String(bin)}>{binLabel(bin, names)}</option>)}
         </select>}
-        <button className="flex items-center gap-1 text-signal" onClick={() => setFilters(allDies)}><RotateCcw size={12} />Reset filters</button>
+        <button className="flex items-center gap-1 text-signal" onClick={() => { setFilters(allDies); setRegion(null) }}><RotateCcw size={12} />Reset filters</button>
+        {region && <button className="button-secondary" onClick={() => setRegion(null)}>{region} 강조 해제 ×</button>}
       </div>
       {byBin && <div className="flex max-h-24 flex-wrap gap-3 overflow-auto border-b border-line px-5 py-3 text-xs">
         {codes.map(bin => <span className="flex items-center gap-1.5" key={String(bin)}>
@@ -67,7 +90,7 @@ export function InspectionPanel({ wafers, wafer, compare, setCompare, select }: 
         </span>)}
       </div>}
       {compare ? <Comparison wafers={wafers} current={wafer} options={options} select={select} />
-        : <DieMap key={wafer.wafer_id} wafer={wafer} options={options} names={names} />}
+        : <DieMap key={wafer.wafer_id} wafer={wafer} options={options} names={names} region={region} />}
     </section>
 
     <section className="panel p-5" id="bins">
@@ -145,7 +168,7 @@ function Comparison({ wafers, current, options, select }: {
         <span className="block font-mono text-xs font-semibold">{w.wafer_id}</span>
         <Thumbnail wafer={w} options={options} />
         <span className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs">
-          <span className="text-emerald-700">Yield {w.kpis.yield.toFixed(1)}%</span>
+          <span className="text-emerald-700">Yield {w.kpis.total_die ? w.kpis.yield.toFixed(1) + '%' : '—'}</span>
           <span className="text-red-600">Fail {w.kpis.fail_die}</span>
         </span>
       </button>)}

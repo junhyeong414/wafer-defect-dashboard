@@ -4,6 +4,8 @@ import { Crosshair, X } from 'lucide-react'
 import { binLabel, mapBounds, statusColors, visibleDies } from './inspection'
 import type { Bin, BinNames, Filters } from './inspection'
 import type { Die, Wafer } from './types'
+import { quadrantAnalysis, quadrantOf } from './analytics'
+import type { Quadrant } from './analytics'
 
 export type MapOptions = {
   colors: Map<Bin, string>
@@ -15,16 +17,18 @@ export function dieColor(die: Die, options: MapOptions) {
   return options.byBin ? options.colors.get(die.bin)! : statusColors[die.status]
 }
 
-export function DieMap({ wafer, options, names }: {
+export function DieMap({ wafer, options, names, region }: {
   wafer: Wafer
   options: MapOptions
   names: BinNames
+  region: Quadrant | null
 }) {
   const [selected, setSelected] = useState<Die | null>(null)
   const container = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
   const bounds = useMemo(() => mapBounds(wafer.dies), [wafer])
   const visible = useMemo(() => visibleDies(wafer.dies, options.filters), [wafer, options.filters])
+  const center = useMemo(() => region ? quadrantAnalysis(wafer).center : null, [wafer, region])
   const chosen = selected && visible.includes(selected) ? selected : null
   useEffect(() => {
     if (selected && !chosen) setSelected(null)
@@ -46,9 +50,10 @@ export function DieMap({ wafer, options, names }: {
     text: visible.map(die => `X ${die.x} · Y ${die.y}<br>${die.status}<br>${binLabel(die.bin, {})}`),
     marker: {
       size: markerSize, color: visible.map(die => dieColor(die, options)),
+      opacity: center ? visible.map(die => die.status !== 'INACTIVE' && quadrantOf(die, center) === region ? 1 : 0.15) : 1,
       line: { width: markerSize > 6 ? 0.6 : 0, color: 'white' },
     },
-  }), [visible, options, markerSize])
+  }), [visible, options, markerSize, center, region])
   const axis = { showticklabels: false, zeroline: false, gridcolor: '#edf2f7' }
 
   return <>
@@ -66,7 +71,14 @@ export function DieMap({ wafer, options, names }: {
         layout={{
           ...size, margin: { l: 16, r: 16, t: 32, b: 16 }, showlegend: false,
           paper_bgcolor: 'transparent', plot_bgcolor: 'transparent',
-          uirevision: wafer.wafer_id, dragmode: 'pan',
+          uirevision: wafer.wafer_id + (region ?? ''), dragmode: 'pan',
+          shapes: center && region ? [{
+            type: 'rect', layer: 'below', fillcolor: 'rgba(37,99,235,.07)',
+            line: { color: '#2563eb', width: 1, dash: 'dot' },
+            x0: center.x, y0: center.y,
+            x1: bounds.x[region === 'Q1' || region === 'Q4' ? 1 : 0],
+            y1: bounds.y[region === 'Q1' || region === 'Q2' ? 1 : 0],
+          }] : [],
           xaxis: { ...axis, range: [...bounds.x], scaleanchor: 'y', scaleratio: 1 },
           yaxis: { ...axis, range: [...bounds.y] },
           hoverlabel: { bgcolor: '#ffffff', bordercolor: '#cbd5e1', font: { color: '#0f172a', size: 11 } },
