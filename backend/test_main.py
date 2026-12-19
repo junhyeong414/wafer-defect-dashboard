@@ -17,6 +17,30 @@ def upload(text: str):
 
 
 class AnalysisSmokeTests(unittest.TestCase):
+    def test_csv_rejects_ambiguous_columns_and_truncated_fields(self):
+        for text in ("wafer_id,die_x,die_y,status\nA,99,0,0,PASS",
+                     "wafer_id,die_x,die_y,status,status\nA,0,0,PASS,FAIL",
+                     "wafer_id,die_x,die_y,status\nA,0,0,PASS\x00FAIL",
+                     'wafer_id,die_x,die_y,status\n"A,0,0,PASS'):
+            with self.subTest(text=text), self.assertRaises(HTTPException) as err:
+                upload(text)
+            self.assertEqual(err.exception.status_code, 422)
+
+    def test_csv_with_bom_quoted_comma_and_optional_bin(self):
+        result = upload('\ufeffwafer_id,die_x,die_y,status,bin\r\n"001,A",0,1,PASS,0\r\n"001,A",1,1,FAIL')
+        self.assertEqual(result["wafer_id"], "001,A")
+        self.assertEqual([d["bin"] for d in result["dies"]], [0, None])
+
+    def test_untested_rates_are_missing_and_measured_zero_is_preserved(self):
+        result = upload("wafer_id,die_x,die_y,status\nD,0,0,INACTIVE\nC,0,0,PASS\nB,0,0,FAIL")
+        off, good, bad = result["wafers"]
+        self.assertIsNone(off["kpis"]["yield"])
+        self.assertIsNone(off["kpis"]["fail_rate"])
+        self.assertEqual(off["patterns"][0]["name"], "Not tested")
+        self.assertEqual(good["kpis"]["fail_rate"], 0)
+        self.assertEqual(bad["kpis"]["yield"], 0)
+        self.assertEqual([z["fail_rate"] for z in good["zones"]], [0, None, None])
+
     def test_optional_lot_aliases(self):
         for column in ("lotName", "lot_id"):
             data = upload(f"wafer_id,die_x,die_y,status,{column}\nA,0,0,PASS, 001 \nA,1,0,FAIL,\nB,0,0,PASS,  ")

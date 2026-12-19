@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "sample_data"
 FINAL = "수율이 가장 낮은 웨이퍼를 찾아서 주요 불량 Bin, 공간 불량 패턴, 반복 불량 위치를 분석하고 엔지니어가 추가로 확인해야 할 사항까지 정리해 줘."
 LOWEST = "수율이 가장 낮은 웨이퍼를 찾아줘."
-CURRENT = "현재 웨이퍼의 불량 Bin과 공간 패턴을 분석해 줘."
+CURRENT = "현재 웨이퍼의 주요 불량 Bin과 공간적 불량 패턴을 분석해 줘."
 
 
 def counts(row):
@@ -108,7 +108,7 @@ class LiveAgentTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         events = [json.loads(line) for line in res.text.splitlines()]
         steps = [e["step"] for e in events if "step" in e]
-        print(file, question[:12], executed, flush=True)
+        print(file, question, executed, flush=True)
         self.assertIn("report", events[-1], events[-1].get("error"))
         report = events[-1]["report"]
         print(report["findings"], flush=True)
@@ -159,6 +159,31 @@ class LiveAgentTests(unittest.TestCase):
     def test_3_final(self):
         self.run_question("wm811k_sample.csv", FINAL, "lot1-W1", "lot5-W1",
                           ["rank_wafers_by_yield", "analyze_bin_pareto", "analyze_spatial_patterns", "analyze_stacked_wafer"])
+
+    @patch.dict(os.environ, AGENT_PROVIDER="local")
+    def test_4_final_with_selected_lot(self):
+        client = TestClient(app)
+        path = SAMPLES / "wafer_lots_synthetic.csv"
+        payload = client.post("/api/analyze", files={"file": (path.name, path.read_bytes())}).json()
+        ids = [w["wafer_id"] for w in payload["wafers"] if w["lot_id"] == "001"]
+        self.assertEqual(ids, ["A", "B"])
+        response = client.post("/api/agent/investigate", json={
+            "question": FINAL, "wafer_id": "C", "wafer_ids": ids, "session_id": payload["agent"]["session_id"]})
+        self.assertEqual(response.status_code, 200, response.text[:150])
+        data = response.json()
+        steps = data["steps"]
+        print("Lot 001", [(s["name"], s["wafer_id"], s["scope"]) for s in steps], flush=True)
+        self.assertEqual(data["report"]["target"], "B")
+        self.assertEqual(steps[0]["data"]["lowest"], "B")
+        self.assertTrue(all(set(s["wafer_ids"]) <= set(ids) for s in steps))
+        self.assertTrue(all(s["wafer_id"] in ("B", None) for s in steps))
+        by_name = {s["name"]: s["data"] for s in steps}
+        self.assertEqual(by_name["analyze_bin_pareto"]["rows"][0]["bin"], 7)
+        self.assertIn("analyze_spatial_patterns", by_name)
+        stack = by_name["analyze_stacked_wafer"]
+        self.assertEqual(stack["lots"], [{"lot_id": "001", "count": 2}])
+        self.assertEqual(stack["repeated"], [{"x": 0, "y": 0, "pass": 0, "fail": 2, "tested": 2, "fail_rate": 100}])
+        self.assertIn("중첩 범위 · 선택 2 / 5장", str(data["report"]["summary"]))
 
     @patch.dict(os.environ, AGENT_PROVIDER="local")
     def test_real_single_and_multi(self):

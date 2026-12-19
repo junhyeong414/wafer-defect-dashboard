@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
+import { csvCell } from './report'
 import { YieldAgent } from './YieldAgent'
 import { useWaferSelection } from './LotScope'
 import { isAnalysis } from './AnalysisPanel'
@@ -57,7 +58,8 @@ function formatNumber(value: number) {
   return new Intl.NumberFormat('en-US').format(value)
 }
 
-function formatPercent(value: number) {
+function formatPercent(value: number | null | undefined) {
+  if (value == null) return '—'
   return `${value.toFixed(1)}%`
 }
 
@@ -205,12 +207,12 @@ function App() {
       ['pass_die', currentWafer.kpis.pass_die],
       ['fail_die', currentWafer.kpis.fail_die],
       ['inactive_die', currentWafer.kpis.inactive_die],
-      ['yield_percent', currentWafer.kpis.yield],
-      ['fail_rate_percent', currentWafer.kpis.fail_rate],
-      ...currentWafer.patterns.map((pattern) => [`pattern_${pattern.name.toLowerCase().replace(/ /g, '_')}_rule_signal_score`, pattern.score]),
-      ...currentWafer.zones.map((zone) => [`zone_${zone.zone.toLowerCase()}_fail_rate`, zone.fail_rate]),
+      ['yield_percent', currentWafer.kpis.total_die ? currentWafer.kpis.yield : null],
+      ['fail_rate_percent', currentWafer.kpis.total_die ? currentWafer.kpis.fail_rate : null],
+      ...(currentWafer.kpis.total_die ? currentWafer.patterns : []).map((pattern) => [`pattern_${pattern.name.toLowerCase().replace(/ /g, '_')}_rule_signal_score`, pattern.score]),
+      ...currentWafer.zones.map((zone) => [`zone_${zone.zone.toLowerCase()}_fail_rate`, zone.total ? zone.fail_rate : null]),
     ]
-    const csv = rows.map((row) => row.map(value => '"' + String(value).replace(/"/g, '""') + '"').join(',')).join('\n')
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')
     link.href = url
@@ -311,7 +313,7 @@ function App() {
               <KpiCard label="Yield" value={currentWafer.kpis.total_die ? formatPercent(currentWafer.kpis.yield) : '—'} tone="mint" icon={<Gauge size={17} />} />
               <KpiCard label="Active die" value={formatNumber(currentWafer.kpis.total_die)} delta={`${formatNumber(currentWafer.kpis.pass_die)} passing`} tone="cyan" icon={<Grid2X2 size={17} />} />
               <KpiCard label="Fail die" value={formatNumber(currentWafer.kpis.fail_die)} delta={currentWafer.kpis.total_die ? `${formatPercent(currentWafer.kpis.fail_rate)} of active` : 'No active dies'} tone="signal" icon={<AlertTriangle size={17} />} />
-              <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
+              <KpiCard label="Edge risk" value={formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge' && zone.total)?.fail_rate)} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
             <YieldAgent key={revision} analysis={analysis} selection={selection} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE}
@@ -326,7 +328,7 @@ function App() {
               <div id="patterns" className={fullWidth ? 'grid gap-5 md:grid-cols-2' : 'space-y-5'}>
                 <div className="panel p-5 md:p-6">
                   <div className="flex items-start justify-between"><div><div className="eyebrow">Defect signature</div><h2 className="mt-1 text-lg font-semibold text-slate-900">Rule-based signals</h2><p className="mt-1 font-mono text-xs text-slate-500">{currentWafer.wafer_id}</p></div><span className="badge badge-orange"><FlaskConical size={12} />RULE SIGNAL</span></div>
-                  <div className="mt-5 space-y-4">{currentWafer.patterns.map((pattern, index) => <PatternRow key={pattern.name} pattern={pattern} rank={index + 1} />)}</div>
+                  <div className="mt-5 space-y-4">{!currentWafer.kpis.total_die ? '미검사 · 검사 Die가 없어 패턴을 판단할 수 없습니다.' : currentWafer.patterns.map((pattern, index) => <PatternRow key={pattern.name} pattern={pattern} rank={index + 1} />)}</div>
                   <p className="mt-5 rounded-lg bg-blue-50 p-3 text-[11px] leading-5 text-slate-600">
                     {mode === 'local' ? '로컬 미리보기에서는 패턴 분석이 제공되지 않습니다.' : 'Scores indicate spatial rule strength, not AI probability or accuracy.'}
                   </p>
@@ -371,7 +373,7 @@ function PatternRow({ pattern, rank }: { pattern: Pattern; rank: number }) {
 }
 
 function ZoneChart({ zones }: { zones: Wafer['zones'] }) {
-  return <div className="panel p-5 md:p-6"><div className="flex items-start justify-between"><div><div className="eyebrow">Radial zones</div><h2 className="mt-1 text-lg font-semibold text-slate-900">Fail rate by radius</h2></div><div className="rounded-lg bg-blue-50 p-2 text-signal"><BarChart3 size={16} /></div></div><div className="mt-5 space-y-4">{zones.length === 0 && <p className="text-xs text-slate-500">No zone data available</p>}{zones.map((zone) => <div key={zone.zone}><div className="mb-1.5 flex items-center justify-between text-[11px]"><span className="text-slate-600">{zone.zone} <span className="font-mono text-[10px] text-slate-500">{zone.fails}/{zone.total}</span></span><span className={zone.fail_rate > 20 ? 'font-mono text-red-600' : 'font-mono text-slate-500'}>{formatPercent(zone.fail_rate)}</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${zone.fail_rate > 20 ? 'bg-red-500' : 'bg-cyan/70'}`} style={{ width: `${Math.max(zone.fail_rate, 2)}%` }} /></div></div>)}</div><div className="mt-5 border-t border-line pt-4 text-[10px] leading-4 text-slate-500">Zone boundaries are inferred from active die radial distance. This signal is diagnostic, not an AI classification.</div></div>
+  return <div className="panel p-5 md:p-6"><div className="flex items-start justify-between"><div><div className="eyebrow">Radial zones</div><h2 className="mt-1 text-lg font-semibold text-slate-900">Fail rate by radius</h2></div><div className="rounded-lg bg-blue-50 p-2 text-signal"><BarChart3 size={16} /></div></div><div className="mt-5 space-y-4">{zones.length === 0 && <p className="text-xs text-slate-500">No zone data available</p>}{zones.map((zone) => <div key={zone.zone}><div className="mb-1.5 flex items-center justify-between text-[11px]"><span className="text-slate-600">{zone.zone} <span className="font-mono text-[10px] text-slate-500">{zone.fails}/{zone.total}</span></span><span className={(zone.fail_rate ?? 0) > 20 ? 'font-mono text-red-600' : 'font-mono text-slate-500'}>{formatPercent(zone.total ? zone.fail_rate : null)}</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${(zone.fail_rate ?? 0) > 20 ? 'bg-red-500' : 'bg-cyan/70'}`} style={{ width: `${zone.fail_rate ?? 0}%` }} /></div></div>)}</div><div className="mt-5 border-t border-line pt-4 text-[10px] leading-4 text-slate-500">Zone boundaries are inferred from active die radial distance. This signal is diagnostic, not an AI classification.</div></div>
 }
 
 function WaferRow({ wafer, selected, onSelect }: { wafer: Wafer; selected: boolean; onSelect: () => void }) {

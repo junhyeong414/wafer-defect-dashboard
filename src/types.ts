@@ -12,8 +12,8 @@ export type Kpis = {
   pass_die: number
   fail_die: number
   inactive_die: number
-  yield: number
-  fail_rate: number
+  yield: number | null
+  fail_rate: number | null
 }
 
 export type Pattern = {
@@ -27,7 +27,7 @@ export type Zone = {
   zone: string
   total: number
   fails: number
-  fail_rate: number
+  fail_rate: number | null
 }
 
 export type Wafer = {

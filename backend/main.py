@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import math
 import os
@@ -156,7 +157,7 @@ def _zones(frame: pd.DataFrame) -> list[dict[str, Any]]:
     radius = np.sqrt((active.die_x - cx) ** 2 + (active.die_y - cy) ** 2) / max_r
     active["zone"] = pd.cut(radius, [-0.01, 0.34, 0.68, 1.01], labels=["Core", "Mid", "Edge"])
     grouped = active.groupby("zone", observed=False).agg(total=("status", "size"), fails=("status", lambda x: int((x == "FAIL").sum())))
-    return [{"zone": str(index), "total": int(row.total), "fails": int(row.fails), "fail_rate": round(row.fails / row.total * 100, 1) if row.total else 0} for index, row in grouped.iterrows()]
+    return [{"zone": str(index), "total": int(row.total), "fails": int(row.fails), "fail_rate": round(row.fails / row.total * 100, 1) if row.total else None} for index, row in grouped.iterrows()]
 
 
 def _connected_components(fails: set[tuple[int, int]]) -> list[int]:
@@ -180,7 +181,9 @@ def _connected_components(fails: set[tuple[int, int]]) -> list[int]:
 def _patterns(frame: pd.DataFrame, *, limit: int = 3) -> list[dict[str, Any]]:
     active = frame[frame.status != "INACTIVE"]
     fail = active[active.status == "FAIL"]
-    if active.empty or fail.empty:
+    if active.empty:
+        return [{"name": "Not tested", "score": 0, "evidence": "No active dies to evaluate.", "source": "RULE ENGINE"}]
+    if fail.empty:
         return [{"name": "No defect signature", "score": 0, "evidence": "No failing dies in the active population.", "source": "RULE ENGINE"}]
     cx, cy = active.die_x.mean(), active.die_y.mean()
     max_r = max(np.sqrt((active.die_x - cx) ** 2 + (active.die_y - cy) ** 2).max(), 1)
@@ -220,8 +223,8 @@ def analyze_frame(frame: pd.DataFrame, source_name: str = "demo") -> dict[str, A
             "pass_die": int(len(passed)),
             "fail_die": int(len(fail)),
             "inactive_die": int(len(wafer_frame) - total),
-            "yield": round(len(passed) / total * 100, 1) if total else 0,
-            "fail_rate": round(len(fail) / total * 100, 1) if total else 0,
+            "yield": round(len(passed) / total * 100, 1) if total else None,
+            "fail_rate": round(len(fail) / total * 100, 1) if total else None,
         }
         dies = []
         for row in wafer_frame.itertuples(index=False):
@@ -272,14 +275,26 @@ def demo_csv() -> StreamingResponse:
 async def analyze(file: UploadFile = File(...), wafer_id: str | None = Query(default=None)) -> dict[str, Any]:
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=415, detail="Only CSV files are supported in this first release")
-    raw = await file.read()
+    raw = await file.read(20 * 1024 * 1024 + 1)
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds the 20 MB upload limit")
     try:
+        # pandas can silently turn an extra first field into an index or rename
+        # duplicate status columns. Reject ambiguous input before interpreting it.
+        if b"\x00" in raw:
+            raise HTTPException(422, "CSV에 허용되지 않는 NUL 문자가 있습니다.")
+        with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+            rows = csv.reader(stream, strict=True)
+            header = next((row for row in rows if row and any(row)), [])
+            if not header or len(set(header)) != len(header):
+                raise HTTPException(422, "CSV 헤더가 비어 있거나 열 이름이 중복되었습니다.")
+            for row in rows:
+                if len(row) > len(header):
+                    raise HTTPException(422, f"CSV {rows.line_num}행의 값이 헤더 열 수보다 많습니다.")
         # Keep identifiers such as 001 and status aliases such as N/A intact.
         frame = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Could not parse CSV: {exc}") from exc
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(status_code=422, detail="CSV 형식 또는 UTF-8 인코딩을 확인하세요.") from exc
     result = analyze_frame(frame, file.filename)
     if wafer_id:
         matching = next((item for item in result["wafers"] if item["wafer_id"] == wafer_id), None)

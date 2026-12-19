@@ -125,6 +125,8 @@ async def completion(messages, **options):
                                          json={"model": config["model"], "messages": messages, **limits, **options})
             response.raise_for_status()
             choice = response.json()["choices"][0]
+            if not isinstance(choice, dict):
+                raise ValueError()
             if choice.get("finish_reason") == "length":
                 raise OutputLimit("모델 출력 한도에 도달했습니다. 질문 범위를 좁혀 주세요.")
             if choice.get("finish_reason") == "content_filter":
@@ -139,6 +141,8 @@ async def completion(messages, **options):
         if exc.response.status_code == 429:
             raise AgentError("모델 사용 한도에 도달했습니다. 잠시 후 다시 시도하세요.") from None
         raise AgentError("모델 요청이 거절되었습니다. 서버의 모델 설정을 확인하세요.") from None
+    except httpx.TimeoutException:
+        raise AgentError("모델 응답 시간이 초과되었습니다. 다시 시도하세요.") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         raise AgentError("모델 연결 또는 응답 오류 · 서버 설정을 확인하고 다시 시도하세요.") from None
 

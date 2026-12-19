@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { markdown } from '../src/report.ts'
+import { csvCell, markdown } from '../src/report.ts'
+
+test('CSV separates untested and zero, quotes identifiers and treats formula-like IDs as text', () => {
+  assert.equal(csvCell(null), '""')
+  assert.equal(csvCell(0), '"0"')
+  assert.equal(csvCell('001,"A",2'), '"001,""A"",2"')
+  assert.equal(csvCell(' =1'), "\"' =1\"")
+})
 
 test('export preserves evidence, unverified status and escapes untrusted identifiers', () => {
   const md = markdown({source:'<html>\n# header', summary:['D'], findings:['[1] D'], hypotheses:['가설'],

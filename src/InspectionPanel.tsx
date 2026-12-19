@@ -170,7 +170,7 @@ function Comparison({ wafers, current, options, select }: {
         <span className="block font-mono text-xs font-semibold">{w.wafer_id}</span>
         <Thumbnail wafer={w} options={options} />
         <span className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs">
-          <span className="text-emerald-700">Yield {w.kpis.total_die ? w.kpis.yield.toFixed(1) + '%' : '—'}</span>
+          <span className="text-emerald-700">Yield {w.kpis.total_die && w.kpis.yield != null ? w.kpis.yield.toFixed(1) + '%' : '—'}</span>
           <span className="text-red-600">Fail {w.kpis.fail_die}</span>
         </span>
       </button>)}

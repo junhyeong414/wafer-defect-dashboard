@@ -30,6 +30,10 @@ class AgentTests(unittest.TestCase):
         env = patch.dict(os.environ, OPENAI_API_KEY="unit-test-only", AGENT_PROVIDER="openai")
         env.start()
         self.addCleanup(env.stop)
+        # Requests in other tests must not exhaust this test's hourly budget.
+        budget = patch.object(agent, "calls", agent.deque())
+        budget.start()
+        self.addCleanup(budget.stop)
         self.data = upload()
         self.body = {"session_id": self.data["agent"]["session_id"], "wafer_id": "A", "question": "수율을 조사해 줘"}
 
@@ -152,6 +156,46 @@ class AgentTests(unittest.TestCase):
             response = self.post()
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("unit-test-only", response.text)
+
+    def test_provider_rejection_timeout_and_invalid_envelope(self):
+        # Simulate transport responses. No credential or request leaves the test.
+        request = httpx.Request("POST", "https://example.invalid")
+        for params, detail in [
+            ({"return_value": httpx.Response(401, request=request, text="unit-test-only")}, "인증 실패"),
+            ({"side_effect": httpx.ReadTimeout("unit-test-only")}, "시간이 초과"),
+            ({"return_value": httpx.Response(200, request=request, json={"choices": [None]})}, "응답 오류"),
+        ]:
+            with self.subTest(detail=detail), patch.object(httpx.AsyncClient, "post", **params):
+                response = self.post()
+                self.assertEqual(response.status_code, 502)
+                self.assertIn(detail, response.json()["detail"])
+                stream = client.post("/api/agent/investigate?stream=true", json=self.body)
+                self.assertEqual(set(stream.json()), {"error"})
+                self.assertIn(detail, stream.json()["error"])
+                self.assertNotIn("unit-test-only", response.text + stream.text)
+
+    def test_outgoing_payload_is_bounded_and_excludes_upload(self):
+        for provider, token_key, cap in (("local", "max_tokens", 180), ("openai", "max_completion_tokens", 900)):
+            responses = [httpx.Response(200, request=httpx.Request("POST", "https://example.invalid"),
+                                        json={"choices": [{"message": message}]})
+                         for message in [action("analyze_stacked_wafer"), draft()]]
+            with patch.dict(os.environ, AGENT_PROVIDER=provider), patch.object(
+                    httpx.AsyncClient, "post", side_effect=responses) as post:
+                self.assertEqual(self.post(question="반복 불량 위치").status_code, 200)
+            self.assertEqual(post.call_count, 2)
+            for call in post.call_args_list:
+                payload = call.kwargs["json"]
+                self.assertEqual(payload[token_key], cap)
+                for raw in (self.body["session_id"], "unit-test-only", "example.csv",
+                            "die_x", '"dies"', '"cells"', '"status_counts"'):
+                    self.assertNotIn(raw, json.dumps(payload))
+
+    def test_invalid_csv_does_not_issue_a_session(self):
+        with patch.object(agent.sessions, "create") as create:
+            response = client.post("/api/analyze", files={"file": ("bad.csv", "wafer_id,die_x,die_y,status\nA,2,3,FAIL,0")})
+            self.assertEqual(response.status_code, 422)
+            self.assertNotIn("agent", response.json())
+            create.assert_not_called()
 
     def test_message_delivery(self):
         with patch.object(agent, "completion", side_effect=[action("get_wafer_summary", wafer_id="A"),

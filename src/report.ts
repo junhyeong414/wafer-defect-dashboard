@@ -9,6 +9,13 @@ export type Report = {
   checks: string[]
 }
 
+// A missing measurement is an empty field. Keep a measured zero numeric.
+export function csvCell(value: string | number | null) {
+  const text = String(value ?? '')
+  const literal = typeof value === 'string' && /^\s*[=+@-]/.test(text) ? "'" + text : text
+  return '"' + literal.replace(/"/g, '""') + '"'
+}
+
 // Uploaded names and identifiers are untrusted, even in exported Markdown.
 const plain = (s: string) => s.replace(/[\r\n]/g, ' ').replace(/[\\<>\[\]*_`!#|]/g, '\\$&')
 const list = (items: string[]) => items.map(s => '- ' + plain(s)).join('\n')
