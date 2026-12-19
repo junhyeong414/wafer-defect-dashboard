@@ -9,6 +9,14 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
-        value: 3.12.0
+        value: 3.12.14
+      - key: AGENT_PROVIDER
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-5.4-mini
+      - key: AGENT_DAILY_BUDGET_CENTS
+        value: "100"
+      # Optional server secrets OPENAI_API_KEY and AGENT_ACCESS_CODES are
+      # managed only in the service dashboard. Without both, AI stays off.
       - key: FRONTEND_ORIGINS
         sync: false

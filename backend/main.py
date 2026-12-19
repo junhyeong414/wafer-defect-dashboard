@@ -5,17 +5,22 @@ import io
 import math
 import os
 from collections import deque
-from typing import Any
+from threading import BoundedSemaphore
+from typing import Annotated, Any
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.datastructures import Headers
 
 if __package__:
+    from . import access
     from .agent import attach_session, router
 else:  # Render starts uvicorn main:app in backend/
+    import access
     from agent import attach_session, router
 
 
@@ -28,15 +33,42 @@ def _cors_origins() -> list[str]:
         "FRONTEND_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173",
     )
-    return [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
+    return [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip().rstrip("/") not in ("", "*")]
 
 
+class BodyLimits:
+    """Reject oversized bodies before FastAPI parses multipart or agent JSON."""
+    def __init__(self, app):
+        self.app = app
+        self.uploads = BoundedSemaphore(1)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        upload = scope["path"].rstrip("/") == "/api/analyze"
+        limit = 21 * 1024**2 if upload else 1024**2
+        headers = Headers(scope=scope)
+        length = headers.get("content-length")
+        if length is None or not length.isdecimal() or len(length) > 12 or "transfer-encoding" in headers:
+            return await JSONResponse({"detail": "요청 크기를 확인할 수 없습니다."}, 411)(scope, receive, send)
+        if int(length) > limit:
+            return await JSONResponse({"detail": "요청 크기 한도 초과"}, 413)(scope, receive, send)
+        if upload and not self.uploads.acquire(blocking=False):
+            return await JSONResponse({"detail": "다른 파일 분석 중입니다. 잠시 후 다시 시도하세요."}, 429)(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            if upload:
+                self.uploads.release()
+
+
+app.add_middleware(BodyLimits)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 REQUIRED_COLUMNS = {"wafer_id", "die_x", "die_y", "status"}
@@ -259,9 +291,20 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "wafer-defect-analysis-api"}
 
 
+Authorization = Annotated[str | None, Header()]
+
+
+def check_code(authorization):
+    if authorization and access.settings()["enabled"]:
+        access.identity(authorization)
+
+
 @app.get("/api/demo")
-def demo() -> dict[str, Any]:
-    return attach_session(analyze_frame(_make_demo_frame(), "Demo / generated sample"), demo=True)
+def demo(response: Response, authorization: Authorization = None) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    check_code(authorization)
+    return attach_session(analyze_frame(_make_demo_frame(), "Demo / generated sample"), demo=True,
+                          authorization=authorization)
 
 
 @app.get("/api/demo/csv")
@@ -272,12 +315,23 @@ def demo_csv() -> StreamingResponse:
 
 
 @app.post("/api/analyze")
-async def analyze(file: UploadFile = File(...), wafer_id: str | None = Query(default=None)) -> dict[str, Any]:
+async def upload_csv(file: UploadFile = File(...), wafer_id: str | None = Query(default=None),
+                     authorization: Authorization = None):
+    result = await analyze(file, wafer_id, authorization)
+    return await run_in_threadpool(JSONResponse, result, headers={"Cache-Control": "no-store"})
+
+
+async def analyze(file: UploadFile, wafer_id: str | None = None, authorization=None) -> dict[str, Any]:
+    check_code(authorization)
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=415, detail="Only CSV files are supported in this first release")
     raw = await file.read(20 * 1024 * 1024 + 1)
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File exceeds the 20 MB upload limit")
+    return await run_in_threadpool(parse_csv, raw, file.filename, wafer_id, authorization)
+
+
+def parse_csv(raw, filename, wafer_id, authorization):
     try:
         # pandas can silently turn an extra first field into an index or rename
         # duplicate status columns. Reject ambiguous input before interpreting it.
@@ -295,10 +349,10 @@ async def analyze(file: UploadFile = File(...), wafer_id: str | None = Query(def
         frame = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
     except (ValueError, csv.Error) as exc:
         raise HTTPException(status_code=422, detail="CSV 형식 또는 UTF-8 인코딩을 확인하세요.") from exc
-    result = analyze_frame(frame, file.filename)
+    result = analyze_frame(frame, filename)
     if wafer_id:
         matching = next((item for item in result["wafers"] if item["wafer_id"] == wafer_id), None)
         if matching:
             result.update(matching)
             result["current_wafer_id"] = wafer_id
-    return attach_session(result)
+    return attach_session(result, authorization=authorization)

@@ -5,10 +5,11 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from backend import agent
+from backend import access, agent
 from backend.main import app
 
-client = TestClient(app)
+AUTH = "Bearer " + "a" * 40
+client = TestClient(app, headers={"Authorization": AUTH})
 CSV = "wafer_id,die_x,die_y,status,bin\nA,1,0,FAIL,7\nB,1,0,PASS,1"
 
 
@@ -27,11 +28,13 @@ def upload(csv=CSV):
 
 class AgentTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, OPENAI_API_KEY="unit-test-only", AGENT_PROVIDER="openai")
+        env = patch.dict(os.environ, OPENAI_API_KEY="unit-test-only", AGENT_PROVIDER="openai",
+                         OPENAI_MODEL="gpt-5.4-mini", AGENT_DAILY_BUDGET_CENTS="100",
+                         AGENT_ACCESS_CODES="a" * 40 + "," + "b" * 40, RENDER="")
         env.start()
         self.addCleanup(env.stop)
         # Requests in other tests must not exhaust this test's hourly budget.
-        budget = patch.object(agent, "calls", agent.deque())
+        budget = patch.object(access, "limits", access.Limits())
         budget.start()
         self.addCleanup(budget.stop)
         self.data = upload()
@@ -39,6 +42,112 @@ class AgentTests(unittest.TestCase):
 
     def post(self, **extra):
         return client.post("/api/agent/investigate", json={**self.body, **extra})
+
+    def test_paid_agent_fails_closed(self):
+        for values in [{"AGENT_ACCESS_CODES": ""}, {"AGENT_ACCESS_CODES": "too-short"},
+                       {"AGENT_ACCESS_CODES": "sk-" + "r" * 40},
+                       {"AGENT_DAILY_BUDGET_CENTS": "-1"}, {"AGENT_DAILY_BUDGET_CENTS": "bad"},
+                       {"OPENAI_MODEL": "unpriced"}, {"AGENT_PROVIDER": "typo"},
+                       {"RENDER": "true", "AGENT_PROVIDER": "local"}]:
+            with self.subTest(values=values), patch.dict(os.environ, values), patch.object(agent, "completion") as call:
+                result = upload()
+                self.assertEqual(result["kpis"]["fail_die"], 1)
+                self.assertFalse(result["agent"]["enabled"])
+                self.assertIsNone(result["agent"]["session_id"])
+                self.assertEqual(self.post().status_code, 503)
+                call.assert_not_called()
+
+    def test_code_required_upload_and_session_binding(self):
+        visitor = TestClient(app)
+        other = {"Authorization": "Bearer " + "b" * 40}
+        self.assertIsNone(visitor.get("/api/demo").json()["agent"]["session_id"])
+        files = {"file": ("example.csv", CSV)}
+        result = visitor.post("/api/analyze", files=files)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertIsNone(result.json()["agent"]["session_id"])
+        wrong = {"Authorization": "Bearer wrong"}
+        self.assertEqual(visitor.post("/api/analyze", files=files, headers=wrong).status_code, 401)
+        with patch.object(agent, "completion") as call:
+            for headers, status in [({}, 401), (wrong, 401), (other, 410)]:
+                res = visitor.post("/api/agent/investigate?stream=true", json=self.body, headers=headers)
+                self.assertEqual(res.status_code, status)
+                self.assertNotIn("report", res.text)
+            with patch.object(agent, "sessions", agent.SessionStore()):
+                res = self.post()
+                self.assertEqual(res.status_code, 410)
+                self.assertIn("다시 업로드", res.text)
+            call.assert_not_called()
+
+    def test_user_and_server_limits_and_expiry(self):
+        limits = access.limits
+        cfg = agent.status()
+        with patch.dict(os.environ, AGENT_DAILY_BUDGET_CENTS="500"):
+            for user in "abc":
+                for _ in range(20):
+                    limits.reserve(user, cfg)
+                with self.assertRaises(access.LimitError):
+                    limits.reserve(user, cfg)
+            with self.assertRaises(access.LimitError):
+                limits.reserve("d", cfg)
+            with patch.object(access.time, "monotonic", return_value=agent.time.monotonic() + 3601):
+                limits.reserve("a", cfg)
+
+    def test_paid_budget_counts_failures_and_resets_after_24h(self):
+        with patch.dict(os.environ, AGENT_DAILY_BUDGET_CENTS="3"), patch.object(
+                agent, "completion", side_effect=agent.AgentError("mock failure")) as call:
+            self.assertEqual(self.post().status_code, 502)
+            self.assertEqual(self.post().status_code, 429)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(access.limits.spending[0][1], 28050)
+            with patch.object(access.time, "monotonic", return_value=agent.time.monotonic() + 86401):
+                access.limits.reserve("other", agent.status())
+            self.assertEqual(len(access.limits.spending), 1)
+
+    def test_active_slots_release_after_error(self):
+        owner = access.identity(AUTH)
+        with access.limits.slot(owner), patch.object(agent, "completion") as call:
+            self.assertEqual(self.post().status_code, 429)
+            with access.limits.slot("second"), self.assertRaises(access.LimitError):
+                with access.limits.slot("third"):
+                    self.fail("too many concurrent users")
+            call.assert_not_called()
+        with patch.object(agent, "completion", side_effect=agent.AgentError("mock failure")):
+            self.assertEqual(self.post().status_code, 502)
+        self.assertFalse(access.limits.active)
+
+    def test_openai_chat_contract_and_no_secret_in_model_context(self):
+        request = httpx.Request("POST", "https://example.invalid")
+        for name in access.PRICES:
+            with patch.dict(os.environ, OPENAI_MODEL=name), patch.object(httpx.AsyncClient, "post", side_effect=[
+                    httpx.Response(200, request=request, json={"choices": [{"message": message}]})
+                    for message in [action("rank_wafers_by_yield"), draft()]]) as post:
+                result = self.post(question="수율이 가장 낮은 웨이퍼를 찾아줘.")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["report"]["target"], "A")
+                self.assertEqual(post.call_count, 2)
+                first, second = post.call_args_list
+                self.assertEqual(first.args[0], "https://api.openai.com/v1/chat/completions")
+                options = first.kwargs["json"]
+                self.assertEqual(options["model"], name)
+                self.assertEqual(options["tool_choice"], "required")
+                self.assertFalse(options["parallel_tool_calls"])
+                self.assertEqual(options["reasoning_effort"], "none")
+                self.assertFalse(options["store"])
+                self.assertTrue(all(t["function"]["strict"] for t in options["tools"]))
+                self.assertEqual(len(agent.yield_tools.schemas()), 6)
+                self.assertTrue(second.kwargs["json"]["response_format"]["json_schema"]["strict"])
+                for message in [options, second.kwargs["json"], result.json()]:
+                    self.assertNotIn("a" * 40, json.dumps(message))
+                    self.assertNotIn("unit-test-only", json.dumps(message))
+
+    def test_provider_rate_limit_and_unavailable(self):
+        req = httpx.Request("POST", "https://example.invalid")
+        for status, phrase in [(429, "사용 한도"), (503, "일시 장애")]:
+            with patch.object(httpx.AsyncClient, "post", return_value=httpx.Response(status, request=req)):
+                res = self.post()
+                self.assertEqual(res.status_code, 502)
+                self.assertIn(phrase, res.text)
+                self.assertNotIn("report", res.text)
 
     def test_key_not_exposed_or_required_for_dashboard(self):
         self.assertNotIn("unit-test-only", str(self.data))
@@ -140,9 +249,9 @@ class AgentTests(unittest.TestCase):
 
     def test_isolated_and_expired_sessions(self):
         other = upload(CSV.replace("FAIL", "PASS"))["agent"]["session_id"]
-        first = agent.sessions.get(self.body["session_id"])
+        first = agent.sessions.get(self.body["session_id"], access.identity(AUTH))
         self.assertEqual(first.wafers["A"]["kpis"]["fail_die"], 1)
-        self.assertEqual(agent.sessions.get(other).wafers["A"]["kpis"]["fail_die"], 0)
+        self.assertEqual(agent.sessions.get(other, access.identity(AUTH)).wafers["A"]["kpis"]["fail_die"], 0)
         with patch.object(agent.time, "monotonic", return_value=first.expires + 1):
             self.assertEqual(self.post().status_code, 410)
 
@@ -210,8 +319,8 @@ class AgentTests(unittest.TestCase):
                         {"tool_calls": [None] * 9}, {"content": "근거 없는 추정"}]:
             with patch.object(agent, "completion", return_value=invalid):
                 self.assertEqual(self.post().status_code, 502)
-        with patch.object(agent, "calls", agent.deque([agent.time.monotonic()] * 60)):
-            self.assertEqual(self.post().status_code, 502)
+        with patch.object(access.limits, "calls", access.deque([(agent.time.monotonic(), "x")] * 60)):
+            self.assertEqual(self.post().status_code, 429)
 
     def test_multistep_evidence_and_stream(self):
         actions = [action("rank_wafers_by_yield"), action("analyze_stacked_wafer"),

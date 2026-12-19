@@ -7,6 +7,9 @@ from unittest.mock import patch
 
 import pandas as pd
 from fastapi import HTTPException, UploadFile
+from fastapi.testclient import TestClient
+
+from backend.main import app
 
 from backend.main import _cors_origins, _make_demo_frame, analyze, analyze_frame
 
@@ -166,6 +169,16 @@ class AnalysisSmokeTests(unittest.TestCase):
         ])
         result = analyze_frame(frame, "multi-wafer.csv")
         self.assertEqual(len(result["wafers"]), 2)
+
+    def test_request_bounds_and_cors(self):
+        client = TestClient(app)
+        for path, length in (("/api/analyze", 22 * 1024**2), ("/api/agent/investigate", 1024**2 + 1)):
+            self.assertEqual(client.post(path, headers={"Content-Length": str(length)}).status_code, 413)
+        for origin, status in (("http://localhost:5173", 200), ("https://unknown.invalid", 400)):
+            preflight = client.options("/api/agent/investigate?stream=true", headers={
+                "Origin": origin, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type"})
+            self.assertEqual(preflight.status_code, status)
 
     def test_cors_origins_support_multiple_deployed_hosts(self) -> None:
         with patch.dict(os.environ, {"FRONTEND_ORIGINS": " https://app.example.com/ ,https://preview.example.com "}):

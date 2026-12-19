@@ -5,19 +5,19 @@ import re
 import os
 import secrets
 import time
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:
-    from . import report, yield_tools
+    from . import access, report, yield_tools
 else:
-    import report, yield_tools
+    import access, report, yield_tools
 
 router = APIRouter(prefix="/api/agent")
 SESSION_TTL = 1800
@@ -32,6 +32,7 @@ class Session:
     expires: float
     size: int
     demo: bool
+    owner: str
 
 
 class SessionStore:
@@ -39,7 +40,7 @@ class SessionStore:
         self.entries: OrderedDict[str, Session] = OrderedDict()
         self.lock = Lock()
 
-    def create(self, result, demo):
+    def create(self, result, demo, owner):
         token = secrets.token_urlsafe(32)
         wafers = {w["wafer_id"]: w for w in result["wafers"]}
         size = sum(len(w["dies"]) for w in wafers.values())
@@ -48,18 +49,18 @@ class SessionStore:
             while self.entries and (len(self.entries) >= MAX_SESSIONS or
                                     sum(s.size for s in self.entries.values()) + size > MAX_DIES):
                 self.entries.popitem(last=False)
-            self.entries[token] = Session(result["source"], wafers, time.monotonic() + SESSION_TTL, size, demo)
+            self.entries[token] = Session(result["source"], wafers, time.monotonic() + SESSION_TTL, size, demo, owner)
         return token
 
     def prune(self):
         while self.entries and next(iter(self.entries.values())).expires <= time.monotonic():
             self.entries.popitem(last=False)
 
-    def get(self, token):
+    def get(self, token, owner):
         with self.lock:
             self.prune()
-            if token not in self.entries:
-                raise HTTPException(410, "분석 세션이 만료되었습니다. 데이터를 다시 불러오세요.")
+            if token not in self.entries or self.entries[token].owner != owner:
+                raise HTTPException(410, "세션 만료, 서버 재시작 또는 사용자 변경으로 분석할 수 없습니다. CSV를 다시 업로드하거나 예제를 다시 불러오세요.")
             return self.entries[token]
 
 
@@ -68,15 +69,15 @@ sessions = SessionStore()
 
 @router.get("/status")
 def status():
-    local = os.getenv("AGENT_PROVIDER", "openai") == "local"
-    return {"provider": "local" if local else "openai",
-            "model": os.getenv("LOCAL_MODEL", "qwen") if local else os.getenv("OPENAI_MODEL", "gpt-5.4-mini"),
-            "enabled": local or bool(os.getenv("OPENAI_API_KEY", "").strip())}
+    return access.settings()
 
 
-def attach_session(result, *, demo=False):
+def attach_session(result, *, demo=False, authorization=None):
     config = status()
-    result["agent"] = {**config, "session_id": sessions.create(result, demo) if config["enabled"] else None}
+    token = None
+    if config["enabled"] and (authorization or not config["access_required"]):
+        token = sessions.create(result, demo, access.identity(authorization))
+    result["agent"] = {**config, "session_id": token}
     return result
 
 
@@ -116,7 +117,7 @@ async def completion(messages, **options):
     local = config["provider"] == "local"
     headers = {} if local else {"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"].strip()}
     endpoint = "http://127.0.0.1:8089" if local else "https://api.openai.com"
-    limits = {"max_tokens": 180, "temperature": 0} if local else {"max_completion_tokens": 900, "store": False}
+    limits = {"max_tokens": 180, "temperature": 0} if local else {"max_completion_tokens": access.MAX_OUTPUT, "store": False}
     if not local and config["model"].startswith("gpt-5.4"):
         limits["reasoning_effort"] = "none"
     try:
@@ -132,6 +133,8 @@ async def completion(messages, **options):
             if choice.get("finish_reason") == "content_filter":
                 raise AgentError("모델이 응답을 완료하지 못했습니다. 질문 범위를 좁혀 다시 시도하세요.")
             message = choice["message"]
+            if isinstance(message, dict) and message.get("refusal"):
+                raise AgentError("모델이 조사를 거절했습니다. 질문 범위를 확인하세요.")
             if not isinstance(message, dict):
                 raise ValueError()
             return message
@@ -140,6 +143,8 @@ async def completion(messages, **options):
             raise AgentError("모델 인증 실패 · 서버의 키와 모델 권한을 확인하세요.") from None
         if exc.response.status_code == 429:
             raise AgentError("모델 사용 한도에 도달했습니다. 잠시 후 다시 시도하세요.") from None
+        if exc.response.status_code >= 500:
+            raise AgentError("모델 서비스 일시 장애 · 잠시 후 다시 시도하세요.") from None
         raise AgentError("모델 요청이 거절되었습니다. 서버의 모델 설정을 확인하세요.") from None
     except httpx.TimeoutException:
         raise AgentError("모델 응답 시간이 초과되었습니다. 다시 시도하세요.") from None
@@ -149,20 +154,12 @@ async def completion(messages, **options):
 
 MAX_TOOLS = 8
 MAX_ROUNDS = 7
-calls = deque()
-budget_lock = Lock()
 
 
-async def model(messages, **options):
-    if len(json.dumps([messages, options], ensure_ascii=False).encode()) > 24000:
+async def model(owner, messages, **options):
+    if len(json.dumps([messages, options], ensure_ascii=False).encode()) > access.MAX_CONTEXT_BYTES:
         raise AgentError("분석 문맥 한도를 초과했습니다. 질문 범위를 좁혀 주세요.")
-    with budget_lock:
-        now = time.monotonic()
-        while calls and calls[0] <= now - 3600:
-            calls.popleft()
-        if len(calls) >= 60:
-            raise AgentError("서버의 시간당 모델 요청 한도에 도달했습니다.")
-        calls.append(now)
+    access.limits.reserve(owner, status())
     return await completion(messages, **options)
 
 
@@ -256,10 +253,10 @@ async def draft_report(body, session, steps):
         {"role": "user", "content": json.dumps({"question": body.question, "evidence": evidence}, ensure_ascii=False)}]
     fmt = {"type": "json_schema", "json_schema": {"name": "investigation", "strict": True, "schema": schema}}
     try:
-        message = await model(messages, response_format=fmt)
+        message = await model(session.owner, messages, response_format=fmt)
     except OutputLimit:
         messages[0]["content"] += " Return a compact single-line object with lead, first, second, third, fourth."
-        message = await model(messages, response_format=fmt)
+        message = await model(session.owner, messages, response_format=fmt)
     try:
         draft = json.loads(message["content"])
         if not isinstance(draft, dict) or set(draft) != set(props):
@@ -330,7 +327,7 @@ async def investigation(body, session, scope):
             break
         options = dict(tools=tools, tool_choice="required", parallel_tool_calls=False)
         try:
-            message = await model(messages, **options)
+            message = await model(session.owner, messages, **options)
         except OutputLimit:
             # Retry once with compact evidence. The model must still emit a real function call.
             if retried:
@@ -340,7 +337,7 @@ async def investigation(body, session, scope):
             retry = initial_messages(body, scope)
             retry.append({"role": "user", "content": "Completed evidence: " + json.dumps(brief, ensure_ascii=False)
                           + ". Choose one remaining tool. Use {} if no arguments."})
-            message = await model(retry, **options)
+            message = await model(session.owner, retry, **options)
         batch = validated_calls(message, tools, steps, target, session)
         if not batch:
             break
@@ -355,18 +352,21 @@ async def investigation(body, session, scope):
 
 async def events(body, session, scope):
     try:
-        async with asyncio.timeout(300 if status()["provider"] == "local" else 100):
-            async for event in investigation(body, session, scope):
-                yield event
+        with access.limits.slot(session.owner):
+            async with asyncio.timeout(300 if status()["provider"] == "local" else 100):
+                async for event in investigation(body, session, scope):
+                    yield event
+    except access.LimitError as exc:
+        yield {"error": str(exc), "status": 429}
     except (AgentError, TimeoutError) as exc:
         yield {"error": str(exc) or "모델 응답 시간이 초과되었습니다."}
 
 
 @router.post("/investigate")
-async def investigate(body: Question, stream: bool = False):
+async def investigate(body: Question, stream: bool = False, authorization: str | None = Header(None)):
     if not status()["enabled"]:
-        raise HTTPException(503, "AI 미설정 · 서버에 OPENAI_API_KEY가 필요합니다.")
-    session = sessions.get(body.session_id)
+        raise HTTPException(503, "AI 사용 설정을 확인하세요. 일반 웨이퍼 분석은 계속 이용할 수 있습니다.")
+    session = sessions.get(body.session_id, access.identity(authorization))
     if body.wafer_id not in session.wafers:
         raise HTTPException(422, "현재 파일에 없는 웨이퍼입니다.")
     scope = comparison_scope(body, session)
@@ -374,9 +374,9 @@ async def investigate(body: Question, stream: bool = False):
         async def lines():
             async for event in events(body, session, scope):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
-        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
     async for event in events(body, session, scope):
         if "error" in event:
-            raise HTTPException(502, event["error"])
+            raise HTTPException(event.get("status", 502), event["error"])
         if "report" in event:
             return event
