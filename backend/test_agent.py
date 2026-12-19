@@ -17,6 +17,10 @@ def action(name, **args):
             "function": {"name": name, "arguments": json.dumps(args)}}]}
 
 
+def draft(lead=1, first="retest", second="skip", third="skip", fourth="skip", **more):
+    return {"content": json.dumps(dict(lead=lead, first=first, second=second, third=third, fourth=fourth, **more))}
+
+
 def upload(csv=CSV):
     return client.post("/api/analyze", files={"file": ("example.csv", csv)}).json()
 
@@ -59,9 +63,10 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("unit-test-only", response.text)
 
     def test_message_delivery(self):
-        with patch.object(agent, "completion", return_value=action("get_wafer_summary", wafer_id="A")) as call:
+        with patch.object(agent, "completion", side_effect=[action("get_wafer_summary", wafer_id="A"),
+                          action("submit_investigation"), draft()]) as call:
             self.assertEqual(self.post().json()["steps"][0]["data"]["fail"], 1)
-            messages = call.call_args.args[0]
+            messages = call.call_args_list[0].args[0]
             self.assertIn(self.body["question"], str(messages))
             self.assertNotIn('"dies"', str(messages))
 
@@ -72,3 +77,48 @@ class AgentTests(unittest.TestCase):
                 self.assertEqual(self.post().status_code, 502)
         with patch.object(agent, "calls", agent.deque([agent.time.monotonic()] * 60)):
             self.assertEqual(self.post().status_code, 502)
+
+    def test_multistep_evidence_and_stream(self):
+        actions = [action("rank_wafers_by_yield"), action("analyze_stacked_wafer"),
+                   action("analyze_spatial_patterns", wafer_id="A"), action("analyze_bin_pareto", wafer_id="A"),
+                   draft(4, "bin", "history")]
+        body = {**self.body, "wafer_id": "B", "question": "최저 수율 웨이퍼 종합 조사"}
+        with patch.object(agent, "completion", side_effect=actions) as call:
+            response = client.post("/api/agent/investigate?stream=true", json=body)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual([e["step"]["name"] for e in events[:-1]], [a["tool_calls"][0]["function"]["name"] for a in actions[:-1]])
+        self.assertEqual(call.call_count, 5)
+        self.assertIn('"lowest":"A"', call.call_args_list[1].args[0][3]["content"])
+        r = events[-1]["report"]
+        self.assertEqual(r["target"], "A")
+        self.assertIn("Bin 7", r["findings"][0])
+        self.assertIn("수율 0.0%", r["summary"][1])
+        self.assertIn("확인 불가", r["limits"])
+
+    def test_invalid_report_rejected(self):
+        for invalid in [draft(99), draft(first="장비 확정"), draft(summary="수율 97%")]:
+            with patch.object(agent, "completion", side_effect=[
+                action("get_wafer_summary", wafer_id="A"), action("submit_investigation"), invalid]):
+                self.assertEqual(self.post().status_code, 502)
+
+    def test_free_text_cannot_supply_evidence(self):
+        chosen = action("get_wafer_summary", wafer_id="A")
+        chosen["content"] = "수율 97% 장비 이상 확정"
+        with patch.object(agent, "completion", side_effect=[
+                chosen, action("submit_investigation"), draft(first="sampling")]):
+            result = self.post().json()["report"]
+        self.assertNotIn("97%", str(result))
+        self.assertNotIn("확정", str(result))
+
+    def test_tool_and_round_limits(self):
+        with patch.object(agent, "completion", return_value=action("rank_wafers_by_yield")):
+            for limit, value in [("MAX_TOOLS", 0), ("MAX_ROUNDS", 1)]:
+                with patch.object(agent, limit, value):
+                    self.assertEqual(self.post().status_code, 502)
+
+    def test_one_retry_only_and_no_fabricated_step(self):
+        with patch.object(agent, "completion", side_effect=[agent.OutputLimit(), action("analyze_bin_pareto", wafer_id="A"), draft()]):
+            self.assertEqual(len(self.post(question="Bin").json()["steps"]), 1)
+        with patch.object(agent, "completion", side_effect=agent.OutputLimit()) as call:
+            self.assertEqual(self.post().status_code, 502)
+            self.assertEqual(call.call_count, 2)

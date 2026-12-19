@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test tests/inspection.test.mjs tests/analytics.test.mjs",
+    "test": "node --test tests/inspection.test.mjs tests/analytics.test.mjs tests/report.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

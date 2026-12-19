@@ -310,7 +310,11 @@ function App() {
               <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
-            <YieldAgent key={revision} analysis={analysis} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE} />
+            <YieldAgent key={revision} analysis={analysis} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE}
+              open={id => {
+                const match = wafers.find(w => w.wafer_id === id)
+                if (match) selectWafer(match)
+              }} />
             <section className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
               <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} wafers={wafers} compare={compare}
                 navigate={navigate} select={selectWafer} />

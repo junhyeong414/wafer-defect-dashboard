@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Bot, LoaderCircle, RefreshCw } from 'lucide-react'
 import type { Analysis } from './types'
+import { InvestigationReport } from './InvestigationReport'
+import type { Report } from './report'
 
 const examples = [
   '수율이 가장 낮은 웨이퍼를 찾아줘.',
@@ -10,11 +12,11 @@ const examples = [
   '수율이 가장 낮은 웨이퍼를 찾아서 주요 불량 Bin, 공간 불량 패턴, 반복 불량 위치를 분석하고 엔지니어가 추가로 확인해야 할 사항까지 정리해 줘.',
 ]
 
-type Step = { name: string; wafer_id: string | null; wafer_count: number; wafer_ids: string[]; data: unknown }
-type Turn = { question: string; wafer: string; answer?: string; error?: string; steps?: Step[] }
-type Props = { analysis: Analysis; wafer: string; api: string; active: boolean }
+type Step = { name: string; wafer_id: string | null; wafer_count: number; wafer_ids: string[]; highlight: string; data: unknown }
+type Turn = { question: string; wafer: string; report?: Report; error?: string; steps?: Step[] }
+type Props = { analysis: Analysis; wafer: string; api: string; active: boolean; open: (id: string) => void }
 
-export function YieldAgent({ analysis, wafer, api, active }: Props) {
+export function YieldAgent({ analysis, wafer, api, active, open }: Props) {
   const agent = analysis.agent
   const [text, setText] = useState('')
   const [history, setHistory] = useState<Turn[]>([])
@@ -36,16 +38,34 @@ export function YieldAgent({ analysis, wafer, api, active }: Props) {
     setBusy(true)
     setHistory(prev => [...prev.slice(-11), turn])
     const update = (data: Partial<Turn>) => {
-      if (!request.signal.aborted) setHistory(prev => [...prev.slice(0, -1), { ...turn, ...data }])
+      if (!request.signal.aborted) setHistory(prev => [...prev.slice(0, -1), { ...prev[prev.length - 1], ...data }])
     }
     try {
-      const response = await fetch(api + '/api/agent/investigate', {
+      const response = await fetch(api + '/api/agent/investigate?stream=true', {
         method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: turn.question, wafer_id: target, session_id: agent.session_id }),
       })
-      const payload = await response.json()
-      if (!response.ok) update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
-      else update({ answer: payload.answer, steps: payload.steps })
+      if (!response.ok) {
+        const payload = await response.json()
+        update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
+        return
+      }
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let buffer = ''
+      const steps: Step[] = []
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('incomplete')
+        const lines = (buffer + value).split('\n')
+        buffer = lines.pop()!
+        for (const line of lines) {
+          const event = JSON.parse(line)
+          if (event.error) return update({ error: event.error })
+          if (event.report) return update({ report: event.report })
+          steps.push(event.step)
+          update({ steps: [...steps] })
+        }
+      }
     } catch {
       update({ error: '분석 서버 연결이 끊겼습니다. 연결 후 다시 시도하세요.' })
     } finally {
@@ -83,10 +103,10 @@ export function YieldAgent({ analysis, wafer, api, active }: Props) {
             <RefreshCw size={13} />다시 시도</button></div>}
         {turn.steps?.map((step, index) => <details className="rounded-lg border border-line bg-slate-50 p-3 text-xs" key={index}>
           <summary className="cursor-pointer text-slate-700"><span className="mr-2 text-emerald-700">완료</span>
-            {step.name} · {step.wafer_id ?? '전체 ' + step.wafer_count + '장'}</summary>
+            {index+1}. {step.name} · {step.wafer_id ?? '전체 ' + step.wafer_count + '장'} · {step.highlight}</summary>
           <pre className="mt-2 max-h-60 overflow-auto">{JSON.stringify(step.data, null, 2)}</pre>
         </details>)}
-        {turn.answer && <p className="whitespace-pre-wrap leading-6">{turn.answer}</p>}
+        {turn.report && <InvestigationReport report={turn.report} ids={turn.steps?.flatMap(s => s.wafer_ids) ?? []} open={open}/>}
       </article>)}
     </div>
     {busy && <p role="status" className="mb-3 flex items-center gap-2 text-xs text-signal"><LoaderCircle className="animate-spin" size={15}/>조사 중…</p>}
