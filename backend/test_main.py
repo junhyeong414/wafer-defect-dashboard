@@ -17,6 +17,20 @@ def upload(text: str):
 
 
 class AnalysisSmokeTests(unittest.TestCase):
+    def test_optional_lot_aliases(self):
+        for column in ("lotName", "lot_id"):
+            data = upload(f"wafer_id,die_x,die_y,status,{column}\nA,0,0,PASS, 001 \nA,1,0,FAIL,\nB,0,0,PASS,  ")
+            self.assertEqual([w["lot_id"] for w in data["wafers"]], ["001", None])
+        self.assertIsNone(upload("wafer_id,die_x,die_y,status\nlot1-W2,0,0,PASS")["lot_id"])
+
+    def test_conflicting_lots_cannot_merge(self):
+        for rows in ("A,0,0,PASS,L1,L2", "A,0,0,PASS,,L1\nA,1,0,FAIL,L2,"):
+            with self.assertRaises(HTTPException) as err:
+                upload("wafer_id,die_x,die_y,status,lotName,lot_id\n" + rows)
+            self.assertEqual(err.exception.status_code, 422)
+        data = upload("wafer_id,die_x,die_y,status,lotName,lot_id\nA,0,0,PASS,,L1\nA,1,0,PASS,L1,L1")
+        self.assertEqual(data["lot_id"], "L1")
+
     def test_overlap_csv_yields_and_counts(self) -> None:
         path = Path(__file__).resolve().parents[1] / "sample_data/wafer_overlap.csv"
         result = upload(path.read_text())

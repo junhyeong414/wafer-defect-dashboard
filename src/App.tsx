@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
 import { YieldAgent } from './YieldAgent'
+import { useWaferSelection } from './LotScope'
 import { isAnalysis } from './AnalysisPanel'
 import {
   Activity,
@@ -109,6 +110,7 @@ function App() {
   const [compare, setCompare] = useState(false)
   const focusMapAfterAnalysis = useRef(false)
   const wafers = useMemo(() => analysis.wafers.length ? analysis.wafers : [analysis], [analysis])
+  const selection = useWaferSelection(wafers)
   const currentWafer = wafers.find(w => w.wafer_id === selectedWafer) ?? wafers[0]
   const isDemoMode = mode !== 'uploaded'
   const fullWidth = compare || isAnalysis(activeNav)
@@ -156,6 +158,7 @@ function App() {
       const payload = await requestAnalysis(controller.signal, file)
       if (controller.signal.aborted) return
       setAnalysis(payload)
+      selection.setIds(null)
       setSelectedWafer(payload.current_wafer_id)
       setMode(file ? 'uploaded' : 'demo')
       setRevision(n => n + 1)
@@ -170,6 +173,7 @@ function App() {
         setError(`${file.name} 업로드 실패 · ${message}`)
       } else {
         setAnalysis(fallbackAnalysis)
+        selection.setIds(null)
         setSelectedWafer(fallbackAnalysis.wafer_id)
         setMode('local')
         setRevision(n => n + 1)
@@ -310,13 +314,13 @@ function App() {
               <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
-            <YieldAgent key={revision} analysis={analysis} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE}
+            <YieldAgent key={revision} analysis={analysis} selection={selection} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE}
               open={id => {
                 const match = wafers.find(w => w.wafer_id === id)
                 if (match) selectWafer(match)
               }} />
             <section className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
-              <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} wafers={wafers} compare={compare}
+              <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} selection={selection} compare={compare}
                 navigate={navigate} select={selectWafer} />
 
               <div id="patterns" className={fullWidth ? 'grid gap-5 md:grid-cols-2' : 'space-y-5'}>

@@ -2,7 +2,7 @@ import type { Die, Wafer } from './types'
 
 // Inputs are unique wafers and integer coordinates validated by /api/analyze.
 // Percentages are unrounded. null means there were no tests.
-type Sample = Pick<Wafer, 'wafer_id' | 'dies'>
+type Sample = Pick<Wafer, 'wafer_id' | 'dies' | 'lot_id'>
 type Point = Pick<Die, 'x' | 'y'>
 type Counts = { pass: number; fail: number }
 export type Quadrant = 'Q1' | 'Q2' | 'Q3' | 'Q4'
@@ -15,6 +15,16 @@ function count(row: Counts, status: Die['status']) {
 function rates<T extends Counts>(row: T) {
   const tested = row.pass + row.fail
   return { ...row, tested, failRate: tested ? row.fail / tested * 100 : null }
+}
+
+export function lotScope(wafers: readonly Pick<Wafer, 'lot_id'>[]) {
+  const groups = new Map<string | null, number>()
+  for (const wafer of wafers) {
+    const lot = wafer.lot_id || null
+    groups.set(lot, (groups.get(lot) ?? 0) + 1)
+  }
+  const lots = Array.from(groups, ([lot_id, count]) => ({ lot_id, count }))
+  return { lots, mixedLots: lots.filter(lot => lot.lot_id !== null).length > 1, unknownLotCount: groups.get(null) ?? 0 }
 }
 
 export function stackedWafer(wafers: readonly Sample[]) {
@@ -37,7 +47,7 @@ export function stackedWafer(wafers: readonly Sample[]) {
   const cells = Array.from(points.values(), rates)
   const repeated = cells.filter(p => p.fail >= 2)
     .sort((a, b) => b.fail - a.fail || a.x - b.x || a.y - b.y)
-  return { layoutMismatch, cells, repeated }
+  return { layoutMismatch, cells, repeated, ...lotScope(wafers) }
 }
 
 export function binPareto(wafers: readonly Sample[]) {

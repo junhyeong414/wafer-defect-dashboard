@@ -12,6 +12,22 @@ def kpi(r):
             f"· 불량률 {pct(r['fail_rate'])} · INACTIVE {r['inactive']}")
 
 
+def stack_context(step):
+    data = step["data"]
+    groups = [f"{lot['lot_id'] or '정보 없음'} {lot['count']}장" for lot in data["lots"]]
+    lines = [f"중첩 범위 · {step['scope']} · Lot 구성 · " + ", ".join(groups)]
+    if data["mixed_lots"]:
+        lines.append("Lot 혼합 · 서로 다른 Lot의 반복 좌표로 공정 원인을 추론할 수 없습니다.")
+    if data["unknown_lot_count"]:
+        lines.append(f"Lot 정보 없음 {data['unknown_lot_count']}장 · 동일 Lot 여부 확인 불가")
+    if data["layout_mismatch"]:
+        lines.append("좌표 배치 불일치 · 위치마다 검사 수가 다를 수 있습니다.")
+    if step["wafer_count"] < 2:
+        lines.append("한 장만 선택해 반복 불량을 판단할 수 없습니다.")
+    lines.append("동일 X,Y로만 중첩합니다. 동일 Lot도 물리적 위치 일치는 확인 불가하며 제품, 원점, 방향, Die 간격을 대조해야 합니다.")
+    return lines
+
+
 def facts(step):
     d = step["data"]
     name = step["name"]
@@ -26,6 +42,8 @@ def facts(step):
         if d["untested_count"]:
             lines.append(f"미검사 {d['untested_count']}장 · 순위 제외 · " + ", ".join(d["untested"]))
         return lines
+    if not step["tested"] and name in ("analyze_bin_pareto", "analyze_spatial_patterns"):
+        return ["미검사 · 검사 Die가 없어 불량을 판단할 수 없습니다."]
     if name == "analyze_bin_pareto":
         lines = []
         for r in d["rows"]:
@@ -42,15 +60,22 @@ def facts(step):
     if name == "analyze_quadrants":
         return [f"{r['id']} · FAIL {r['fail']}/{r['tested']} · {pct(r['fail_rate'])}"
                 + (" · 최고 불량률" if r["id"] in d["highest_rate"] else "") for r in d["rows"]]
-    lines = [f"같은 좌표에서 두 번 이상 FAIL · {d['repeat_count']}곳 (상위 {len(d['repeated'])}곳 표시)"]
-    if d["layout_mismatch"]:
-        lines.append("좌표 배치 불일치 · 원점, 방향, Die 간격 확인 필요")
+    lines = [f"같은 좌표에서 두 번 이상 FAIL · {d['repeat_count']}곳"]
+    if not step["tested"]:
+        lines = ["미검사 · 반복 불량 판단 불가"]
+    elif d["repeated"]:
+        lines[0] += f" (상위 {len(d['repeated'])}곳 표시)"
+    lines.extend(stack_context(step))
     return lines + [f"({r['x']}, {r['y']}) · FAIL {r['fail']}/{r['tested']}장 · {pct(r['fail_rate'])}"
                     for r in d["repeated"]]
 
 
 def observations(step):
     lines = facts(step)
+    if step["name"] == "analyze_stacked_wafer":
+        data = step["data"]
+        return [finding(step, lines), f"Lot 혼합={data['mixed_lots']}, Lot 미상={data['unknown_lot_count']}, "
+                f"배치 불일치={data['layout_mismatch']}. Physical alignment unverified. No causal inference."]
     # Four quadrants and four rule scores fit without losing Q4 or the last rule.
     if step["name"] in ("analyze_quadrants", "analyze_spatial_patterns"):
         return lines
@@ -95,23 +120,34 @@ def compose(session, steps, draft):
     target = next((s["wafer_id"] for s in steps if s["wafer_id"]), None)
     if not target and ranks:
         target = ranks["lowest"]
-    summary = ["조사 대상 · " + (target or f"전체 {len(session.wafers)}장")]
+    summary = ["조사 대상 · " + (target or steps[0]["scope"])]
     if target:
         summary.append(kpi_for_target(steps, target))
     findings, evidence = [], []
     for i in priority:
         s = steps[i - 1]
-        scope = s["wafer_id"] or f"전체 {s['wafer_count']}장"
+        scope = s["scope"]
         lines = facts(s)
         findings.append(f"[{i}] {scope} · {finding(s, lines)}")
         evidence.append({"reference": i, "scope": scope, "tool": s["name"], "lines": lines})
     if any(s["name"] == "analyze_spatial_patterns" for s in steps):
         summary.append("규칙 신호는 공간 분포를 요약하며 원본 패턴 라벨과 다를 수 있습니다.")
-    if any(s["name"] == "analyze_stacked_wafer" and s["data"]["layout_mismatch"] for s in steps):
-        summary.append("배치가 다른 웨이퍼를 X,Y로만 겹쳤습니다. 물리적 위치 일치 여부는 확인 불가합니다.")
+    if any(s["name"] == "analyze_bin_pareto" and s["data"]["failures"] for s in steps):
+        summary.append("Bin별 실제 검사 항목 확인 불가 · 검사 코드표가 필요합니다.")
+    stack = next((s for s in steps if s["name"] == "analyze_stacked_wafer"), None)
+    if stack:
+        summary.extend(stack_context(stack))
+    hypotheses = [CHECKS[c][0] for c in selected]
+    if stack and (stack["data"]["mixed_lots"] or stack["data"]["layout_mismatch"]):
+        hypotheses = ["제품·좌표 정렬 차이가 중첩 결과에 영향을 줄 수 있습니다. 공정 원인 가설은 보류합니다."]
+        selected = list(dict.fromkeys(["registration", *selected]))
+    if not any(step["fail"] for step in steps):
+        reason = "검사한 Die에서 FAIL이 관찰되지 않았습니다." if any(s["tested"] for s in steps) else "미검사 · 검사 결과가 없습니다."
+        hypotheses = [reason + " 불량 원인 가설을 제시할 근거가 없습니다."]
+        selected = ["sampling"]
     return {"target": target, "source": ("DEMO MODE · " if session.demo else "CSV · ") + session.source,
             "summary": [s for s in summary if s], "findings": findings, "evidence": evidence,
-            "hypotheses": [CHECKS[c][0] for c in selected],
+            "hypotheses": hypotheses,
             "checks": [CHECKS[c][1] for c in selected],
             "limits": "원인 확인 불가 · 장비·챔버 이력, 공정 조건, 실제 검사 항목과 측정값은 현재 분석에 포함되지 않습니다."}
 

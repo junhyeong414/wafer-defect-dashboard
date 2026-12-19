@@ -90,6 +90,18 @@ def _validate_frame(frame: pd.DataFrame) -> pd.DataFrame:
     if blank_id_rows.any():
         raise HTTPException(status_code=422, detail={"message": "wafer_id must not be blank", "row_count": int(blank_id_rows.sum())})
     frame["wafer_id"] = wafer_ids
+    # A wafer_id is the unique key across the file. Do not merge different lots
+    # under one wafer or infer a lot from an identifier prefix.
+    lot_ids = pd.Series("", index=frame.index)
+    for column in ("lot_id", "lotName"):
+        if column in frame:
+            values = frame[column].fillna("").astype(str).str.strip()
+            if (lot_ids.ne("") & values.ne("") & lot_ids.ne(values)).any():
+                raise HTTPException(422, "lotName과 lot_id가 일치하지 않습니다.")
+            lot_ids = lot_ids.where(lot_ids.ne(""), values)
+    frame["lot_id"] = lot_ids.replace("", pd.NA)
+    if (frame.groupby("wafer_id", sort=False)["lot_id"].nunique() > 1).any():
+        raise HTTPException(422, "한 wafer_id에 여러 Lot이 있습니다. 파일 내 고유한 wafer_id를 사용하세요.")
     frame["status"] = frame["status"].map(_normalize_status)
     for column in ("die_x", "die_y", "bin"):
         if column not in frame:
@@ -131,6 +143,7 @@ def schema_payload() -> list[dict[str, str]]:
         {"field": "die_y", "type": "integer", "required": "yes", "description": "Die row coordinate (integer)"},
         {"field": "status", "type": "PASS | FAIL | INACTIVE", "required": "yes", "description": "Electrical test result"},
         {"field": "bin", "type": "integer", "required": "no", "description": "Optional hard bin code"},
+        {"field": "lot_id", "type": "string", "required": "no", "description": "Lot identifier per wafer (lotName also accepted)"},
     ]
 
 
@@ -219,6 +232,7 @@ def analyze_frame(frame: pd.DataFrame, source_name: str = "demo") -> dict[str, A
         signals = _patterns(wafer_frame, limit=4)
         wafers.append({
             "wafer_id": str(wafer_id),
+            "lot_id": next(iter(wafer_frame.lot_id.dropna()), None),
             "kpis": kpis,
             "dies": dies,
             "patterns": signals[:3],

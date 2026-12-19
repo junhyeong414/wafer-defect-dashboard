@@ -32,6 +32,7 @@ export type Zone = {
 
 export type Wafer = {
   wafer_id: string
+  lot_id?: string | null
   kpis: Kpis
   dies: Die[]
   patterns: Pattern[]

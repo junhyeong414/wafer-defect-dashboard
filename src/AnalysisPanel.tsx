@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowDown, X } from 'lucide-react'
 import { ParetoChart, QuadrantChart, YieldChart } from './AnalysisCharts'
 import { StackedMap } from './StackedMap'
+import { LotScope, type WaferSelection } from './LotScope'
 import type { Bin, BinNames } from './inspection'
 import type { Quadrant } from './analytics'
 import type { Wafer } from './types'
@@ -20,16 +21,15 @@ export function isAnalysis(id: string): id is AnalysisView {
 type Props = {
   view: string
   wafer: Wafer
-  wafers: Wafer[]
+  selection: WaferSelection
   names: BinNames
   onWafer: (w: Wafer) => void
   onBin: (bin: Bin, w: Wafer) => void
   onOpenMap: (region?: Quadrant) => void
 }
 
-export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onOpenMap }: Props) {
-  const [ids, setIds] = useState(() => new Set(wafers.map(w => w.wafer_id)))
-  const selected = useMemo(() => wafers.filter(w => ids.has(w.wafer_id)), [wafers, ids])
+export function AnalysisPanel({ view, wafer, selection, names, onWafer, onBin, onOpenMap }: Props) {
+  const { ids, setIds, selected, wafers } = selection
   const [currentOnly, setCurrentOnly] = useState(true)
   const single = useMemo(() => [wafer], [wafer])
   if (!isAnalysis(view)) return null
@@ -51,12 +51,13 @@ export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onOp
     {multi && <div className="mb-4 rounded-xl border border-line bg-slate-50 p-3">
       <div className="flex flex-wrap items-center gap-3">
         <strong className="text-slate-800">분석 대상 · {selected.length} / {wafers.length}장</strong>
-        <button className="text-signal" onClick={() => setIds(new Set(wafers.map(w => w.wafer_id)))}>Select all</button>
+        <button className="text-signal" onClick={() => setIds(null)}>Select all</button>
         <button className="flex items-center gap-1 text-slate-600" onClick={() => setIds(new Set())}><X size={12} />Clear</button>
-        <span className="text-[11px] text-slate-500">중첩 · 선택 Pareto · 수율 비교에 공통 적용</span>
+        <span className="text-[11px] text-slate-500">중첩 · 선택 Pareto · 수율 비교 · AI 다중 분석에 공통 적용</span>
       </div>
+      {view === 'stacked' && <LotScope selection={selection} />}
       <div className="mt-2 flex max-h-28 flex-wrap gap-2 overflow-auto">
-        {wafers.map(({ wafer_id: id }) => <label key={id}
+        {wafers.map(({ wafer_id: id, lot_id }) => <label key={id}
           className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 font-mono ${ids.has(id) ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-line bg-white'}`}>
           <input type="checkbox" className="accent-blue-600" checked={ids.has(id)}
             onChange={event => {
@@ -64,7 +65,7 @@ export function AnalysisPanel({ view, wafer, wafers, names, onWafer, onBin, onOp
               if (event.target.checked) next.add(id)
               else next.delete(id)
               setIds(next)
-            }} />{id}
+            }} />{id}{view === 'stacked' && lot_id && <span className="text-slate-500">· {lot_id}</span>}
         </label>)}
       </div>
     </div>}

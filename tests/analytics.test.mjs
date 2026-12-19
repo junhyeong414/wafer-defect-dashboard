@@ -11,6 +11,21 @@ const a = wafer('A', [die(5, 1, 'FAIL', 0), die(1, 5, 'PASS', 0)])
 const b = wafer('B', [die(1, 5, 'INACTIVE'), die(5, 1, 'FAIL', 7)])
 const c = wafer('C', [die(5, 1, 'PASS'), die(5, 2, 'FAIL')])
 
+test('lot metadata is independent from grid, unknowns are not a lot', () => {
+  const x = { ...a, lot_id: '001' }
+  const y = { ...b, lot_id: '001' }
+  const z = { ...c, lot_id: '001' }
+  assert.equal(stackedWafer([x, y]).layoutMismatch, false)
+  assert.equal(stackedWafer([x, z]).layoutMismatch, true)
+  assert.equal(stackedWafer([x, z]).mixedLots, false)
+  const stack = stackedWafer([x, { ...y, lot_id: '1' }, empty])
+  assert.equal(stack.mixedLots, true)
+  assert.equal(stack.unknownLotCount, 1)
+  assert.deepEqual(stack.lots.map(l => l.lot_id), ['001', '1', null])
+  assert.equal(stackedWafer([a, b]).mixedLots, false)
+  assert.equal(stackedWafer([a, b]).unknownLotCount, 2)
+})
+
 test('identical grids in different row order, inactive and repeated failures', () => {
   const result = stackedWafer([a, b])
   assert.equal(result.layoutMismatch, false)

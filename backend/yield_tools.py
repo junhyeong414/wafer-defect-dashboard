@@ -39,6 +39,7 @@ def _rates(row):
 
 
 def analyze_stacked_wafer(wafers):
+    lots = Counter(w.get("lot_id") or None for w in wafers)
     grid = {}
     mismatch = False
     for wafer in wafers:
@@ -54,7 +55,9 @@ def analyze_stacked_wafer(wafers):
         mismatch = True
     cells = [_rates(row) for row in grid.values()]
     repeated = sorted((r for r in cells if r["fail"] >= 2), key=lambda r: (-r["fail"], r["x"], r["y"]))
-    return {"layout_mismatch": mismatch, "cells": cells, "repeated": repeated}
+    return {"layout_mismatch": mismatch, "cells": cells, "repeated": repeated,
+            "lots": [{"lot_id": lot, "count": count} for lot, count in lots.items()],
+            "mixed_lots": len(lots.keys() - {None}) > 1, "unknown_lot_count": lots[None]}
 
 
 def analyze_quadrants(wafer):
@@ -81,7 +84,7 @@ SINGLE = {
 }
 LOT = {
     "rank_wafers_by_yield": (rank_wafers_by_yield, "수율 순위 비교 및 최저 수율 탐색. Only for comparing yields across wafers"),
-    "analyze_stacked_wafer": (analyze_stacked_wafer, "Repeated FAIL positions across all wafers at identical X,Y"),
+    "analyze_stacked_wafer": (analyze_stacked_wafer, "Repeated FAIL positions across selected wafers at identical X,Y"),
 }
 
 
@@ -120,5 +123,9 @@ def execute(wafers, name, args):
             ids = [r["wafer_id"] for r in data["ranked"]]
     else:
         raise ValueError("허용되지 않은 도구 또는 인수입니다.")
+    # Reuse the dashboard counts to distinguish no failures from no inspections.
+    population = [wafers[target]] if name in SINGLE else wafers.values()
     return {"name": name, "wafer_id": args.get("wafer_id"), "wafer_ids": ids,
+            "tested": sum(w["kpis"]["total_die"] for w in population),
+            "fail": sum(w["kpis"]["fail_die"] for w in population),
             "wafer_count": 1 if name in SINGLE else len(wafers), "data": data}

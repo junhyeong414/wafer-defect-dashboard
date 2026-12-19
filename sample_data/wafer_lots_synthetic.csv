@@ -1,0 +1,11 @@
+wafer_id,die_x,die_y,status,bin,lot_id
+A,0,0,FAIL,0,001
+A,1,0,PASS,1,001
+B,1,0,INACTIVE,,001
+B,0,0,FAIL,7,001
+C,0,0,PASS,1,002
+C,1,0,PASS,1,002
+D,0,0,INACTIVE,,002
+D,0,1,INACTIVE,,002
+E,0,0,FAIL,,
+E,1,0,FAIL,7,

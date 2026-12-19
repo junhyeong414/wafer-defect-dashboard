@@ -93,7 +93,8 @@ export function StackedMap({ wafers }: { wafers: Wafer[] }) {
   const [limit, setLimit] = useState(40)
   return <>
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p>CSV의 동일한 (X, Y) 좌표를 이동·회전 없이 겹칩니다. 누락 좌표와 INACTIVE는 검사 수에서 제외합니다.</p>
+      <p>CSV의 동일한 (X, Y) 좌표를 이동·회전 없이 겹칩니다. 누락 좌표와 INACTIVE는 검사 수에서 제외합니다.<br/>
+        동일 Lot도 물리적 위치 일치는 확인할 수 없습니다. 제품, 원점, 방향, Die 간격을 대조하세요.</p>
       <div className="switcher">
         <button aria-pressed={metric === 'fail'} onClick={() => setMetric('fail')}>Fail count</button>
         <button aria-pressed={metric === 'failRate'} onClick={() => setMetric('failRate')}>Fail rate</button>

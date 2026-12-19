@@ -7,17 +7,19 @@ import type { BinNames, Filters } from './inspection'
 import type { Wafer } from './types'
 import { AnalysisPanel } from './AnalysisPanel'
 import type { Quadrant } from './analytics'
+import type { WaferSelection } from './LotScope'
 
 type Props = {
   view: string
-  wafers: Wafer[]
+  selection: WaferSelection
   wafer: Wafer
   compare: boolean
   navigate: (view: 'map' | 'compare') => void
   select: (wafer: Wafer) => void
 }
 
-export function InspectionPanel({ view, wafers, wafer, compare, navigate, select }: Props) {
+export function InspectionPanel({ view, selection, wafer, compare, navigate, select }: Props) {
+  const { wafers } = selection
   const [region, setRegion] = useState<Quadrant | null>(null)
   useEffect(() => setRegion(null), [wafer, compare])
   const [filters, setFilters] = useState<Filters>(allDies)
@@ -31,7 +33,7 @@ export function InspectionPanel({ view, wafers, wafer, compare, navigate, select
     code !== null || wafers.some(w => w.dies.some(d => d.bin === null))), [colors, wafers])
 
   return <div className="min-w-0 space-y-5">
-    <AnalysisPanel view={view} wafers={wafers} wafer={wafer} names={names}
+    <AnalysisPanel view={view} selection={selection} wafer={wafer} names={names}
       onOpenMap={quadrant => {
         setRegion(quadrant ?? null)
         navigate('map')

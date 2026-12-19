@@ -43,6 +43,97 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(client.get("/api/agent/status").json()["enabled"])
             self.assertEqual(self.post().status_code, 503)
 
+    def test_shared_selection_and_mixed_lots(self):
+        csv = ("wafer_id,die_x,die_y,status,lot_id\nA,0,0,FAIL,01\nB,0,0,PASS,02\n"
+               "C,0,0,FAIL,02\nD,1,0,INACTIVE,")
+        token = upload(csv)["agent"]["session_id"]
+        for ids, mixed, mismatch, scope, repeats in [
+            (["C", "B"], False, False, "선택 2 / 4장", 0),
+            (["A", "C"], True, False, "선택 2 / 4장", 1),
+            (["B", "C", "D"], False, True, "선택 3 / 4장", 0),
+            (None, True, True, "전체 4장", 1),
+        ]:
+            with patch.object(agent, "completion", side_effect=[action("analyze_stacked_wafer"), draft(first="history")]):
+                result = self.post(session_id=token, wafer_ids=ids, question="반복 불량 위치").json()
+            step = result["steps"][0]
+            report = result["report"]
+            self.assertEqual(step["scope"], scope)
+            self.assertEqual(step["data"]["repeat_count"], repeats)
+            self.assertEqual(step["wafer_ids"], sorted(ids or list("ABCD")))
+            self.assertIn(scope, str(report["summary"]))
+            self.assertEqual("Lot 혼합" in str(report["summary"]), mixed)
+            self.assertEqual("좌표 배치 불일치" in str(report["summary"]), mismatch)
+            self.assertIn("물리적 위치 일치는 확인 불가", str(report["summary"]))
+            if mixed:
+                self.assertNotIn("공통 공정 경로", str(report["hypotheses"]))
+            if ids == ["C", "B"]:
+                self.assertIn("02 2장", str(report["summary"]))
+                self.assertNotIn("01 1장", str(report["summary"]))
+        with patch.object(agent, "completion", side_effect=[action("rank_wafers_by_yield"), draft()]):
+            result = self.post(session_id=token, wafer_ids=["B", "C"], question="최저 수율").json()
+        self.assertEqual(result["report"]["target"], "C")
+
+    def test_invalid_scope_never_reverts_to_entire_file(self):
+        with patch.object(agent, "completion") as call:
+            for ids in ([], ["A", "A"], ["other"]):
+                self.assertEqual(self.post(wafer_ids=ids).status_code, 422)
+            self.assertEqual(self.post(question="같은 Lot 반복 불량").status_code, 422)
+            call.assert_not_called()
+
+    def test_no_defect_hypotheses_without_failures(self):
+        for status in ("PASS", "INACTIVE"):
+            token = upload(f"wafer_id,die_x,die_y,status\nA,0,0,{status}")["agent"]["session_id"]
+            with patch.object(agent, "completion", side_effect=[action("analyze_bin_pareto", wafer_id="A"),
+                              action("analyze_spatial_patterns", wafer_id="A"), draft(first="history")]):
+                r = self.post(session_id=token, question="현재 웨이퍼의 Bin과 패턴").json()["report"]
+            self.assertIn("미검사" if status == "INACTIVE" else "FAIL 없음", str(r["findings"]))
+            self.assertIn("가설을 제시할 근거가 없습니다", str(r["hypotheses"]))
+            self.assertNotIn("공통 공정 경로", str(r["hypotheses"]))
+
+    def test_tool_failure_has_no_false_success(self):
+        with patch.object(agent, "completion", return_value=action("analyze_stacked_wafer")), \
+                patch.object(agent.yield_tools, "execute", side_effect=RuntimeError("private detail")):
+            response = client.post("/api/agent/investigate?stream=true", json={**self.body, "question": "중첩"})
+        self.assertEqual(set(response.json()), {"error"})
+        self.assertNotIn("private detail", response.text)
+
+    def test_current_target_cannot_drift(self):
+        with patch.object(agent, "completion", return_value=action("analyze_bin_pareto", wafer_id="B")):
+            response = self.post(question="현재 웨이퍼의 Bin")
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("report", response.json())
+
+    def test_multi_call_validated_before_execution(self):
+        first = action("analyze_bin_pareto", wafer_id="A")["tool_calls"][0]
+        second = action("analyze_spatial_patterns", wafer_id="A")["tool_calls"][0]
+        question = "현재 웨이퍼의 불량 Bin과 공간 패턴을 분석해 줘."
+        for bad in (first, dict(second, id=first["id"]), action("unlisted")["tool_calls"][0],
+                    action("analyze_spatial_patterns", wafer_id="B")["tool_calls"][0]):
+            with patch.object(agent.yield_tools, "execute") as run, patch.object(
+                    agent, "completion", return_value={"tool_calls": [first, bad]}):
+                self.assertEqual(self.post(question=question).status_code, 502)
+                run.assert_not_called()
+        with patch.object(agent, "completion", side_effect=[{"tool_calls": [first, second]}, draft()]):
+            result = self.post(question=question).json()
+        self.assertEqual([s["name"] for s in result["steps"]], ["analyze_bin_pareto", "analyze_spatial_patterns"])
+        self.assertEqual(len(result["report"]["evidence"]), 2)
+
+    def test_partial_batch_stream_stops_after_error(self):
+        batch = action("analyze_bin_pareto", wafer_id="A")
+        batch["tool_calls"].extend(action("analyze_spatial_patterns", wafer_id="A")["tool_calls"])
+        execute = agent.yield_tools.execute
+
+        def fail_second(wafers, name, args):
+            if name == "analyze_spatial_patterns":
+                raise RuntimeError("internal")
+            return execute(wafers, name, args)
+
+        with patch.object(agent, "completion", return_value=batch), patch.object(agent.yield_tools, "execute", fail_second):
+            response = client.post("/api/agent/investigate?stream=true", json=self.body)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual([list(event) for event in events], [["step"], ["error"]])
+        self.assertEqual(events[0]["step"]["name"], "analyze_bin_pareto")
+
     def test_isolated_and_expired_sessions(self):
         other = upload(CSV.replace("FAIL", "PASS"))["agent"]["session_id"]
         first = agent.sessions.get(self.body["session_id"])
