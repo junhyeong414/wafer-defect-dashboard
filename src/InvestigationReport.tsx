@@ -1,16 +1,21 @@
 import { Check, Copy, Download, Map } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { markdown } from './report'
 import type { Report } from './report'
 
 export function InvestigationReport({ report, ids, open }: { report: Report; ids: string[]; open: (id: string) => void }) {
-  const [copy, setCopy] = useState('')
+  const [copy, setCopy] = useState<'idle' | 'done' | 'manual'>('idle')
+  const selection = useRef<HTMLTextAreaElement>(null)
   async function copyReport() {
     try {
       await navigator.clipboard.writeText(markdown(report))
-      setCopy('복사 완료')
+      setCopy('done')
     } catch {
-      setCopy('클립보드를 사용할 수 없습니다. Markdown 파일로 저장하세요.')
+      setCopy('manual')
+      requestAnimationFrame(() => {
+        selection.current?.focus()
+        selection.current?.select()
+      })
     }
   }
   function save() {
@@ -21,14 +26,19 @@ export function InvestigationReport({ report, ids, open }: { report: Report; ids
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   }
 
-  return <div className="space-y-4 rounded-xl border border-line p-4 text-xs leading-5">
+  return <div data-report className="space-y-4 rounded-xl border border-line p-4 text-xs leading-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="eyebrow">AI Yield Agent · 조사 완료</div>
       <div className="flex flex-wrap items-center gap-2">
-        <button className="button-secondary" onClick={copyReport}>{copy === '복사 완료' ? <Check size={13}/> : <Copy size={13}/>}보고서 복사</button>
+        <button className="button-secondary" onClick={copyReport}>{copy === 'done' ? <Check size={13}/> : <Copy size={13}/>}보고서 복사</button>
         <button className="button-secondary" onClick={save}><Download size={13}/>Markdown 저장</button>
       </div>
-      {copy && <span role="status">{copy}</span>}
+      {copy === 'done' && <span role="status">복사 완료</span>}
+      {copy === 'manual' && <div className="w-full">
+        <p role="status">자동 복사가 차단되었습니다. 선택된 보고서를 Ctrl+C 또는 ⌘C로 복사하세요.</p>
+        <textarea ref={selection} readOnly aria-label="보고서 전체 Markdown" rows={4}
+          className="field w-full font-mono" value={markdown(report)} onFocus={e => e.currentTarget.select()} />
+      </div>}
     </div>
     <div className="rounded-lg bg-blue-50 p-3 text-blue-950">
       <h3 className="mb-1 text-sm font-semibold">Investigation Summary</h3>

@@ -49,6 +49,14 @@ def facts(step):
                     for r in d["repeated"]]
 
 
+def observations(step):
+    lines = facts(step)
+    # Four quadrants and four rule scores fit without losing Q4 or the last rule.
+    if step["name"] in ("analyze_quadrants", "analyze_spatial_patterns"):
+        return lines
+    return lines[:3]
+
+
 def finding(step, lines):
     d = step["data"]
     if step["name"] == "analyze_stacked_wafer" and d["repeated"]:
@@ -83,7 +91,10 @@ def compose(session, steps, draft):
     priority = list(dict.fromkeys(order + list(range(1, len(steps) + 1))))
     selected = list(dict.fromkeys(checks))
     ranks = next((s["data"] for s in steps if s["name"] == "rank_wafers_by_yield"), None)
-    target = ranks["lowest"] if ranks else next((s["wafer_id"] for s in steps if s["wafer_id"]), None)
+    # Comparing a selected wafer with the lot need not make the lowest wafer the subject.
+    target = next((s["wafer_id"] for s in steps if s["wafer_id"]), None)
+    if not target and ranks:
+        target = ranks["lowest"]
     summary = ["조사 대상 · " + (target or f"전체 {len(session.wafers)}장")]
     if target:
         summary.append(kpi_for_target(steps, target))
@@ -94,6 +105,10 @@ def compose(session, steps, draft):
         lines = facts(s)
         findings.append(f"[{i}] {scope} · {finding(s, lines)}")
         evidence.append({"reference": i, "scope": scope, "tool": s["name"], "lines": lines})
+    if any(s["name"] == "analyze_spatial_patterns" for s in steps):
+        summary.append("규칙 신호는 공간 분포를 요약하며 원본 패턴 라벨과 다를 수 있습니다.")
+    if any(s["name"] == "analyze_stacked_wafer" and s["data"]["layout_mismatch"] for s in steps):
+        summary.append("배치가 다른 웨이퍼를 X,Y로만 겹쳤습니다. 물리적 위치 일치 여부는 확인 불가합니다.")
     return {"target": target, "source": ("DEMO MODE · " if session.demo else "CSV · ") + session.source,
             "summary": [s for s in summary if s], "findings": findings, "evidence": evidence,
             "hypotheses": [CHECKS[c][0] for c in selected],
@@ -104,7 +119,9 @@ def compose(session, steps, draft):
 def kpi_for_target(steps, target):
     for step in steps:
         if step["name"] == "rank_wafers_by_yield":
-            return kpi(step["data"]["ranked"][0])
+            for row in step["data"]["ranked"]:
+                if row["wafer_id"] == target:
+                    return kpi(row)
         if step["name"] == "get_wafer_summary" and step["wafer_id"] == target:
             return kpi(step["data"])
     return ""

@@ -2,11 +2,10 @@
 import asyncio
 import json
 import re
-from collections import deque
 import os
 import secrets
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from threading import Lock
 
@@ -161,7 +160,7 @@ def initial_messages(body, session):
         " Lot size=" + str(len(session.wafers)))}, {"role": "user", "content": body.question}]
 
 
-async def execute_calls(message, session, steps):
+async def execute_calls(message, session, steps, target=None):
     requested = message.get("tool_calls")
     if not isinstance(requested, list) or not requested:
         raise AgentError("분석 도구를 선택하지 않았습니다. 질문을 구체화해 주세요.")
@@ -177,11 +176,13 @@ async def execute_calls(message, session, steps):
             args = json.loads(function["arguments"])
             if not isinstance(args, dict) or any(s["name"] == name and s["wafer_id"] == args.get("wafer_id") for s in steps):
                 raise ValueError()
+            if target and name in yield_tools.SINGLE and args.get("wafer_id") != target:
+                raise AgentError("최저 수율 웨이퍼와 조사 대상이 다릅니다. 다시 시도하세요.")
             step = await asyncio.to_thread(yield_tools.execute, session.wafers, name, args)
         except (ValueError, TypeError, KeyError, RecursionError):
             raise AgentError("도구, 웨이퍼 ID 또는 인수가 잘못되었거나 중복되었습니다.") from None
         steps.append(step)
-        brief = {"ref": len(steps), "observations": report.facts(step)[:3]}
+        brief = {"ref": len(steps), "observations": report.observations(step)}
         if "lowest" in step["data"]:
             brief["lowest"] = step["data"]["lowest"]
         results.append({"role": "tool", "tool_call_id": call["id"],
@@ -192,7 +193,7 @@ async def execute_calls(message, session, steps):
 async def draft_report(body, session, steps):
     # Fresh bounded context avoids repeating tool schemas and long transcripts.
     evidence = [{"ref": i, "scope": s["wafer_id"], "tool": s["name"],
-                 "observed": report.facts(s)[:3]} for i, s in enumerate(steps, 1)]
+                 "observed": report.observations(s)} for i, s in enumerate(steps, 1)]
     props = {"lead": {"type": "integer", "enum": list(range(1, len(steps)+1))}}
     for key in ("first", "second", "third", "fourth"):
         props[key] = {"type": "string", "enum": list(report.CHECKS) + ([] if key == "first" else ["skip"])}
@@ -226,14 +227,16 @@ def finish_tool():
 
 def choices(question, steps):
     # Coverage guard for explicit requests. Never execute a tool on the model's behalf.
-    lowest = bool(re.search(r"가장\s*낮|최저|lowest|worst", question, re.I))
+    lowest = bool(re.search(r"가장\s*낮|최저|lowest|worst", question, re.I)) and bool(re.search(r"수율|yield", question, re.I))
     broad = bool(re.search(r"종합|불량\s*특징|comprehensive", question, re.I))
     rank = next((s["data"] for s in steps if s["name"] == "rank_wafers_by_yield"), None)
     target = rank["lowest"] if lowest and rank else None
     done = {s["name"] for s in steps if not target or s["wafer_id"] in (None, target)}
     required = set()
-    if lowest:
+    if lowest or re.search(r"수율.*(비교|순위)|rank|compare.*yield", question, re.I):
         required.add("rank_wafers_by_yield")
+    if re.search(r"PASS|INACTIVE|요약|summary", question, re.I):
+        required.add("get_wafer_summary")
     if broad or re.search(r"bin|빈별", question, re.I):
         required.add("analyze_bin_pareto")
     if broad or re.search(r"패턴|pattern", question, re.I):
@@ -242,7 +245,7 @@ def choices(question, steps):
         required.add("analyze_stacked_wafer")
     if re.search(r"사분면|quadrant", question, re.I):
         required.add("analyze_quadrants")
-    if rank and not rank["ranked"]:
+    if lowest and rank and not rank["ranked"]:
         return [], None
     tools = []
     for tool in yield_tools.schemas():
@@ -252,6 +255,9 @@ def choices(question, steps):
         if target and fn["name"] in yield_tools.SINGLE:
             fn["parameters"]["properties"]["wafer_id"]["enum"] = [target]
         tools.append(tool)
+    if lowest and not rank:
+        # A lowest-wafer analysis cannot assume an ID until rank evidence exists.
+        tools = [t for t in tools if t["function"]["name"] in yield_tools.LOT]
     if steps and required and not required <= done:
         tools = [t for t in tools if t["function"]["name"] in required]
     if steps and required <= done:
@@ -286,7 +292,7 @@ async def investigation(body, session):
         if not isinstance(requested, list) or len(requested) != 1:
             raise AgentError("모델이 유효한 단일 도구를 선택하지 않았습니다. 다시 시도하세요.")
         call = requested[0]
-        if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+        if not isinstance(call, dict) or call.get("type") != "function" or not isinstance(call.get("function"), dict):
             raise AgentError("도구 응답 형식이 잘못되었습니다.")
         name = call["function"].get("name")
         if name not in [t["function"]["name"] for t in tools]:
@@ -296,9 +302,7 @@ async def investigation(body, session):
                     r"\s*\{\s*\}\s*", call["function"]["arguments"]) is None:
                 raise AgentError("잘못된 보고서 요청입니다.")
             break
-        results = await execute_calls(message, session, steps)
-        if target and steps[-1]["wafer_id"] not in (target, None):
-            raise AgentError("최저 수율 웨이퍼와 조사 대상이 다릅니다. 다시 시도하세요.")
+        results = await execute_calls(message, session, steps, target)
         steps[-1]["highlight"] = report.facts(steps[-1])[0]
         yield {"step": steps[-1]}
         messages.append({"role": "assistant", "tool_calls": requested, "content": None})

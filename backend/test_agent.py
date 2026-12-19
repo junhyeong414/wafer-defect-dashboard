@@ -101,6 +101,31 @@ class AgentTests(unittest.TestCase):
                 action("get_wafer_summary", wafer_id="A"), action("submit_investigation"), invalid]):
                 self.assertEqual(self.post().status_code, 502)
 
+    def test_comparison_keeps_requested_subject_and_all_quadrants(self):
+        with patch.object(agent, "completion", side_effect=[action("rank_wafers_by_yield"),
+                          action("analyze_quadrants", wafer_id="B"), draft()]) as call:
+            result = self.post(wafer_id="B", question="수율 비교와 현재 웨이퍼 사분면 분석").json()["report"]
+        self.assertEqual(result["target"], "B")
+        self.assertIn("수율 100.0%", result["summary"][1])
+        self.assertIn("Q4", call.call_args_list[-1].args[0][1]["content"])
+
+    def test_lowest_requires_a_tested_wafer(self):
+        token = upload(CSV.replace("FAIL", "INACTIVE").replace("PASS", "INACTIVE"))["agent"]["session_id"]
+        with patch.object(agent, "completion", side_effect=[action("rank_wafers_by_yield"), draft()]):
+            result = self.post(session_id=token, question="최저 수율 종합 조사").json()
+        self.assertEqual(len(result["steps"]), 1)
+        self.assertIsNone(result["report"]["target"])
+        self.assertIn("미검사 2장", result["report"]["findings"][0])
+
+    def test_lowest_rejects_a_different_wafer(self):
+        with patch.object(agent.yield_tools, "execute", wraps=agent.yield_tools.execute) as run, \
+                patch.object(agent, "completion", side_effect=[action("rank_wafers_by_yield"),
+                          action("analyze_bin_pareto", wafer_id="B")]):
+            response = self.post(question="최저 수율 웨이퍼 Bin")
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("report", response.json())
+
     def test_free_text_cannot_supply_evidence(self):
         chosen = action("get_wafer_summary", wafer_id="A")
         chosen["content"] = "수율 97% 장비 이상 확정"

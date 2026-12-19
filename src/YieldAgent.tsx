@@ -25,7 +25,11 @@ export function YieldAgent({ analysis, wafer, api, active, open }: Props) {
   const log = useRef<HTMLDivElement>(null)
   useEffect(() => () => controller.current?.abort(), [])
   useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight
+    if (!log.current) return
+    const report = log.current.querySelector('article:last-child [data-report]')
+    log.current.scrollTop = report
+      ? report.getBoundingClientRect().top - log.current.getBoundingClientRect().top + log.current.scrollTop
+      : log.current.scrollHeight
   }, [history, active])
   if (!active) return null
 
@@ -86,7 +90,7 @@ export function YieldAgent({ analysis, wafer, api, active, open }: Props) {
     {!agent?.session_id && <p role="status" className="demo-banner mt-4">{agent
       ? 'AI 미설정 · 서버에 OPENAI_API_KEY를 설정하거나 로컬 모델을 연결한 뒤 데이터를 다시 불러오세요.'
       : 'AI 세션을 사용할 수 없습니다. 백엔드 연결 후 데이터를 다시 불러오세요.'}</p>}
-    <div ref={log} role="log" aria-label="조사 대화" className="my-4 max-h-[62vh] space-y-5 overflow-y-auto">
+    <div ref={log} role="log" aria-label="조사 대화" className="my-4 max-h-[52vh] space-y-5 overflow-y-auto">
       {!history.length && <div className="rounded-xl border border-line bg-slate-50 p-4">
         <p className="mb-3 font-semibold">어떤 수율 이상을 조사할까요?</p>
         <div className="flex flex-wrap gap-2">{examples.map((q, i) =>
@@ -106,7 +110,7 @@ export function YieldAgent({ analysis, wafer, api, active, open }: Props) {
             {index+1}. {step.name} · {step.wafer_id ?? '전체 ' + step.wafer_count + '장'} · {step.highlight}</summary>
           <pre className="mt-2 max-h-60 overflow-auto">{JSON.stringify(step.data, null, 2)}</pre>
         </details>)}
-        {turn.report && <InvestigationReport report={turn.report} ids={turn.steps?.flatMap(s => s.wafer_ids) ?? []} open={open}/>}
+        {turn.report && <InvestigationReport key={turn.question + turn.wafer} report={turn.report} ids={turn.steps?.flatMap(s => s.wafer_ids) ?? []} open={open}/>}
       </article>)}
     </div>
     {busy && <p role="status" className="mb-3 flex items-center gap-2 text-xs text-signal"><LoaderCircle className="animate-spin" size={15}/>조사 중…</p>}

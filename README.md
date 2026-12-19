@@ -4,6 +4,8 @@
 
 ## 현재 구현된 기능
 
+**[AI Yield Agent 실행 안내](docs/yield-agent.md)** 에서 서버 환경변수, OpenAI 및 로컬 Qwen 설정, 다단계 조사 시연, 공개 표본과 테스트 방법을 확인할 수 있습니다.
+
 - CSV 업로드와 서버 측 형식·값 검증
 - PASS / FAIL / INACTIVE die 시각화
 - Plotly 확대, 이동, hover 및 클릭 선택, 선택한 Die의 좌표·판정·Bin 확인
@@ -54,7 +56,7 @@
 4. 상태 버튼은 중복 선택할 수 있습니다. Bin을 선택하면 두 조건을 모두 만족하는 Die만 표시됩니다. **Reset filters**로 모두 다시 표시합니다. 필터는 단일·비교 지도에만 적용됩니다. KPI, 규칙 신호, 구역 통계와 CSV 다운로드는 선택 웨이퍼 전체 기준입니다.
 5. **Compare wafers**에서 각 웨이퍼의 전체 수율과 불량 개수를 비교합니다. 5장 이상이면 4장/8장 보기와 페이지 이동을 사용합니다. 지도별 좌표 범위를 독립적으로 맞추므로 그림 크기는 물리적 크기를 뜻하지 않습니다. 상세 조회는 비교 카드, 상단 선택기 또는 **Wafer list**에서 웨이퍼를 선택합니다.
 
-Bin 비율은 각 Bin의 Die 수를 비활성 Die를 포함한 전체 행 수로 나눕니다. Fail die 열은 그중 FAIL인 수입니다. 수율·불량률 분모는 기존과 동일하게 PASS + FAIL입니다. Bin으로 PASS/FAIL을 추론하지 않습니다. AI 모델과 에이전트는 연결하지 않았습니다.
+Bin 비율은 각 Bin의 Die 수를 비활성 Die를 포함한 전체 행 수로 나눕니다. Fail die 열은 그중 FAIL인 수입니다. 수율·불량률 분모는 기존과 동일하게 PASS + FAIL입니다. Bin으로 PASS/FAIL을 추론하지 않습니다. 기존 공간 규칙과 AI Yield Agent의 조사 제안은 별도로 표시합니다.
 
 ## CSV 입력 형식
 
@@ -146,7 +148,7 @@ Render URL을 먼저 확보한 뒤 Vercel의 `VITE_API_BASE`에 넣고, 생성�
 
 이번 첫 릴리스는 사용자가 지정한 Plotly 시각화 스택과 FastAPI 분석 API를 우선 통합했고, 현재 요구한 PASS/FAIL/INACTIVE map과 상호작용을 Plotly로 충족했습니다. 따라서 wafermap 패키지를 중복으로 넣지 않았습니다. 이후 WM-811K, hard-bin/soft-bin, STDF, reticle overlay가 필요해지면 `@wafertools/wafermap`의 MIT 고지를 포함해 `frontend/map-adapter` 계층으로 교체할 수 있도록 현재 `WaferMap` 컴포넌트를 독립시켜 두었습니다.
 
-## 향후 AI 연결 지점
+## 향후 불량 패턴 분류 모델 연결 지점
 
 `backend/main.py`의 `analyze_frame()` 반환값에 `pattern_engine` 메타데이터와 `patterns[].source`가 있습니다. WM-811K 또는 사내 라벨 데이터 기반 모델을 붙일 때 `ai_status`를 활성화하고, rule engine 결과와 별도의 `model_predictions` 배열을 반환하면 UI에서 두 결과를 혼동 없이 비교할 수 있습니다. FastAPI endpoint는 이미 wafer 단위 `wafers` 배열을 반환하므로 batch inference 추가도 가능합니다.
 

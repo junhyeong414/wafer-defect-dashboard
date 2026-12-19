@@ -118,7 +118,7 @@ function App() {
     setActiveNav(id)
     if (id === 'map' || id === 'compare') setCompare(id === 'compare')
     if (isAnalysis(id)) setCompare(false)
-    focusMapAfterAnalysis.current = id === 'map' && isAnalysis(activeNav)
+    focusMapAfterAnalysis.current = id === 'map' && (isAnalysis(activeNav) || activeNav === 'agent')
     if (focusMapAfterAnalysis.current) return
     requestAnimationFrame(() => {
       const target = isAnalysis(id) ? 'analytics' : id === 'compare' ? 'map' : id
@@ -261,7 +261,7 @@ function App() {
               <label htmlFor="wafer-select" className="text-slate-500">Wafer</label>
               <select id="wafer-select" className="field max-w-[45vw] font-mono" value={selectedWafer}
                 onChange={e => {
-                  if (isAnalysis(activeNav)) setSelectedWafer(e.target.value)
+                  if (isAnalysis(activeNav) || activeNav === 'agent') setSelectedWafer(e.target.value)
                   else selectWafer(wafers[e.target.selectedIndex])
                 }}>
                 {wafers.map(w => <option key={w.wafer_id} value={w.wafer_id}>{w.wafer_id}</option>)}
