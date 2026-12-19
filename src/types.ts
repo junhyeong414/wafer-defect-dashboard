@@ -40,6 +40,7 @@ export type Wafer = {
 }
 
 export type Analysis = Wafer & {
+  agent?: { provider: 'openai' | 'local'; model: string; enabled: boolean; session_id: string | null }
   source: string
   current_wafer_id: string
   wafers: Wafer[]

@@ -12,8 +12,14 @@ from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+if __package__:
+    from .agent import attach_session, router
+else:  # Render starts uvicorn main:app in backend/
+    from agent import attach_session, router
+
 
 app = FastAPI(title="Wafer Defect Analysis API", version="1.0.0")
+app.include_router(router)
 
 
 def _cors_origins() -> list[str]:
@@ -236,7 +242,7 @@ def health() -> dict[str, str]:
 
 @app.get("/api/demo")
 def demo() -> dict[str, Any]:
-    return analyze_frame(_make_demo_frame(), "Demo / generated sample")
+    return attach_session(analyze_frame(_make_demo_frame(), "Demo / generated sample"), demo=True)
 
 
 @app.get("/api/demo/csv")
@@ -264,4 +270,4 @@ async def analyze(file: UploadFile = File(...), wafer_id: str | None = Query(def
         if matching:
             result.update(matching)
             result["current_wafer_id"] = wafer_id
-    return result
+    return attach_session(result)

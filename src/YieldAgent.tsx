@@ -1,0 +1,101 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, Bot, LoaderCircle, RefreshCw } from 'lucide-react'
+import type { Analysis } from './types'
+
+const examples = [
+  '수율이 가장 낮은 웨이퍼를 찾아줘.',
+  '이 웨이퍼에서 가장 많이 발생한 불량 Bin을 분석해 줘.',
+  '웨이퍼의 불량 패턴을 분석해 줘.',
+  '여러 웨이퍼에서 반복적으로 불량이 발생한 위치를 찾아줘.',
+  '수율이 가장 낮은 웨이퍼를 찾아서 주요 불량 Bin, 공간 불량 패턴, 반복 불량 위치를 분석하고 엔지니어가 추가로 확인해야 할 사항까지 정리해 줘.',
+]
+
+type Turn = { question: string; wafer: string; answer?: string; error?: string }
+type Props = { analysis: Analysis; wafer: string; api: string; active: boolean }
+
+export function YieldAgent({ analysis, wafer, api, active }: Props) {
+  const agent = analysis.agent
+  const [text, setText] = useState('')
+  const [history, setHistory] = useState<Turn[]>([])
+  const [busy, setBusy] = useState(false)
+  const controller = useRef<AbortController | null>(null)
+  const log = useRef<HTMLDivElement>(null)
+  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight
+  }, [history, active])
+  if (!active) return null
+
+  async function ask(question: string, target: string) {
+    if (busy || !question.trim() || !agent?.session_id) return
+    const request = new AbortController()
+    controller.current = request
+    const turn = { question: question.trim(), wafer: target }
+    setText('')
+    setBusy(true)
+    setHistory(prev => [...prev.slice(-11), turn])
+    const update = (data: Partial<Turn>) => {
+      if (!request.signal.aborted) setHistory(prev => [...prev.slice(0, -1), { ...turn, ...data }])
+    }
+    try {
+      const response = await fetch(api + '/api/agent/investigate', {
+        method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: turn.question, wafer_id: target, session_id: agent.session_id }),
+      })
+      const payload = await response.json()
+      if (!response.ok) update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
+      else update({ answer: payload.answer })
+    } catch {
+      update({ error: '분석 서버 연결이 끊겼습니다. 연결 후 다시 시도하세요.' })
+    } finally {
+      if (!request.signal.aborted) setBusy(false)
+    }
+  }
+
+  return <section id="agent" className="panel mt-5 min-w-0 p-5 text-sm text-slate-700 md:p-6">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="rounded-xl bg-blue-50 p-2.5 text-signal"><Bot size={21} /></span>
+        <div className="min-w-0"><h2 className="text-lg font-semibold text-slate-900">AI Yield Agent</h2>
+          <p className="text-xs text-slate-500">{analysis.source} · 현재 {wafer} · 전체 {analysis.wafers.length}장</p>
+        </div>
+      </div>
+      <span className="badge badge-neutral">{agent?.enabled ? agent.provider + ' · ' + agent.model : 'AI 미설정'}</span>
+    </div>
+    {!agent?.session_id && <p role="status" className="demo-banner mt-4">{agent
+      ? 'AI 미설정 · 서버에 OPENAI_API_KEY를 설정하거나 로컬 모델을 연결한 뒤 데이터를 다시 불러오세요.'
+      : 'AI 세션을 사용할 수 없습니다. 백엔드 연결 후 데이터를 다시 불러오세요.'}</p>}
+    <div ref={log} role="log" aria-label="조사 대화" className="my-4 max-h-[62vh] space-y-5 overflow-y-auto">
+      {!history.length && <div className="rounded-xl border border-line bg-slate-50 p-4">
+        <p className="mb-3 font-semibold">어떤 수율 이상을 조사할까요?</p>
+        <div className="flex flex-wrap gap-2">{examples.map((q, i) =>
+          <button key={q} className="button-secondary text-left" disabled={busy} onClick={() => setText(q)}>
+            {i === 4 ? '최저 수율 웨이퍼 종합 조사' : q}
+          </button>)}</div>
+      </div>}
+      {history.map((turn, i) => <article key={i} className="space-y-3">
+        <div className="ml-auto w-fit max-w-[90%] rounded-xl bg-blue-50 px-4 py-3 text-blue-950">
+          <div className="mb-1 text-xs text-blue-700">질문 · {turn.wafer}</div>{turn.question}
+        </div>
+        {turn.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-red-700">
+          {turn.error}<button disabled={busy} className="button-secondary" onClick={() => ask(turn.question, turn.wafer)}>
+            <RefreshCw size={13} />다시 시도</button></div>}
+        {turn.answer && <p className="whitespace-pre-wrap leading-6">{turn.answer}</p>}
+      </article>)}
+    </div>
+    {busy && <p role="status" className="mb-3 flex items-center gap-2 text-xs text-signal"><LoaderCircle className="animate-spin" size={15}/>조사 중…</p>}
+    <form className="flex items-end gap-2 rounded-xl border border-line p-2 focus-within:border-blue-500"
+      onSubmit={e => { e.preventDefault(); void ask(text, wafer) }}>
+      <textarea rows={2} aria-label="조사 질문" maxLength={1200} className="min-w-0 flex-1 resize-none p-2 text-sm focus:outline-none"
+        placeholder="현재 웨이퍼 또는 전체 파일에 대해 질문하세요" value={text} onChange={e => setText(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            void ask(text, wafer)
+          }
+        }} />
+      <button aria-label="질문 전송" className="button-primary disabled:opacity-40" disabled={busy || !text.trim() || !agent?.session_id}><ArrowUp size={17} /></button>
+    </form>
+    <p className="mt-2 text-xs text-slate-500">질문마다 새 조사를 시작합니다. {agent?.provider === 'openai' && '질문, 웨이퍼 ID 및 요약 결과가 OpenAI에 전송됩니다.'}</p>
+  </section>
+}

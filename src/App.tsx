@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
+import { YieldAgent } from './YieldAgent'
 import { isAnalysis } from './AnalysisPanel'
 import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
   BarChart3,
+  Bot,
   ChartNoAxesCombined,
   ChartColumnIncreasing,
   Crosshair,
@@ -79,6 +81,7 @@ async function requestAnalysis(signal: AbortSignal, file?: File): Promise<Analys
 
 const navigation = [
   { id: 'overview', label: 'Overview', icon: Grid2X2 },
+  { id: 'agent', label: 'AI Yield Agent', icon: Bot },
   { id: 'map', label: 'Wafer Map', icon: ScanSearch },
   { id: 'bins', label: 'Bin analysis', icon: BarChart3 },
   { id: 'patterns', label: 'Pattern Review', icon: Network },
@@ -307,6 +310,7 @@ function App() {
               <KpiCard label="Edge risk" value={currentWafer.zones.length ? formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge')?.fail_rate || 0) : '—'} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
+            <YieldAgent key={revision} analysis={analysis} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE} />
             <section className={`mt-5 grid gap-5 ${fullWidth ? '' : 'xl:grid-cols-[minmax(0,1.7fr)_minmax(330px,.8fr)]'}`}>
               <InspectionPanel key={revision} view={activeNav} wafer={currentWafer} wafers={wafers} compare={compare}
                 navigate={navigate} select={selectWafer} />
