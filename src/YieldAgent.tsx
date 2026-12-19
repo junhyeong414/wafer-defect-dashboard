@@ -10,7 +10,8 @@ const examples = [
   '수율이 가장 낮은 웨이퍼를 찾아서 주요 불량 Bin, 공간 불량 패턴, 반복 불량 위치를 분석하고 엔지니어가 추가로 확인해야 할 사항까지 정리해 줘.',
 ]
 
-type Turn = { question: string; wafer: string; answer?: string; error?: string }
+type Step = { name: string; wafer_id: string | null; wafer_count: number; wafer_ids: string[]; data: unknown }
+type Turn = { question: string; wafer: string; answer?: string; error?: string; steps?: Step[] }
 type Props = { analysis: Analysis; wafer: string; api: string; active: boolean }
 
 export function YieldAgent({ analysis, wafer, api, active }: Props) {
@@ -44,7 +45,7 @@ export function YieldAgent({ analysis, wafer, api, active }: Props) {
       })
       const payload = await response.json()
       if (!response.ok) update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
-      else update({ answer: payload.answer })
+      else update({ answer: payload.answer, steps: payload.steps })
     } catch {
       update({ error: '분석 서버 연결이 끊겼습니다. 연결 후 다시 시도하세요.' })
     } finally {
@@ -80,6 +81,11 @@ export function YieldAgent({ analysis, wafer, api, active }: Props) {
         {turn.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-red-700">
           {turn.error}<button disabled={busy} className="button-secondary" onClick={() => ask(turn.question, turn.wafer)}>
             <RefreshCw size={13} />다시 시도</button></div>}
+        {turn.steps?.map((step, index) => <details className="rounded-lg border border-line bg-slate-50 p-3 text-xs" key={index}>
+          <summary className="cursor-pointer text-slate-700"><span className="mr-2 text-emerald-700">완료</span>
+            {step.name} · {step.wafer_id ?? '전체 ' + step.wafer_count + '장'}</summary>
+          <pre className="mt-2 max-h-60 overflow-auto">{JSON.stringify(step.data, null, 2)}</pre>
+        </details>)}
         {turn.answer && <p className="whitespace-pre-wrap leading-6">{turn.answer}</p>}
       </article>)}
     </div>

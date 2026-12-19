@@ -1,4 +1,5 @@
 import os
+import json
 import unittest
 from unittest.mock import patch
 import httpx
@@ -9,6 +10,11 @@ from backend.main import app
 
 client = TestClient(app)
 CSV = "wafer_id,die_x,die_y,status,bin\nA,1,0,FAIL,7\nB,1,0,PASS,1"
+
+
+def action(name, **args):
+    return {"role": "assistant", "tool_calls": [{"id": "call_" + name, "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)}}]}
 
 
 def upload(csv=CSV):
@@ -53,8 +59,16 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("unit-test-only", response.text)
 
     def test_message_delivery(self):
-        with patch.object(agent, "completion", return_value={"content": "조사 계획"}) as call:
-            self.assertEqual(self.post().json()["answer"], "조사 계획")
+        with patch.object(agent, "completion", return_value=action("get_wafer_summary", wafer_id="A")) as call:
+            self.assertEqual(self.post().json()["steps"][0]["data"]["fail"], 1)
             messages = call.call_args.args[0]
             self.assertIn(self.body["question"], str(messages))
-            self.assertNotIn("dies", str(messages))
+            self.assertNotIn('"dies"', str(messages))
+
+    def test_bad_calls_and_budget(self):
+        for invalid in [action("unknown"), action("get_wafer_summary", wafer_id="X"),
+                        {"tool_calls": [None] * 9}, {"content": "근거 없는 추정"}]:
+            with patch.object(agent, "completion", return_value=invalid):
+                self.assertEqual(self.post().status_code, 502)
+        with patch.object(agent, "calls", agent.deque([agent.time.monotonic()] * 60)):
+            self.assertEqual(self.post().status_code, 502)

@@ -164,7 +164,7 @@ def _connected_components(fails: set[tuple[int, int]]) -> list[int]:
     return sorted(sizes, reverse=True)
 
 
-def _patterns(frame: pd.DataFrame) -> list[dict[str, Any]]:
+def _patterns(frame: pd.DataFrame, *, limit: int = 3) -> list[dict[str, Any]]:
     active = frame[frame.status != "INACTIVE"]
     fail = active[active.status == "FAIL"]
     if active.empty or fail.empty:
@@ -191,7 +191,7 @@ def _patterns(frame: pd.DataFrame) -> list[dict[str, Any]]:
     candidates.sort(key=lambda item: item["score"], reverse=True)
     for candidate in candidates:
         candidate["source"] = "RULE ENGINE"
-    return candidates[:3]
+    return candidates[:limit]
 
 
 def analyze_frame(frame: pd.DataFrame, source_name: str = "demo") -> dict[str, Any]:
@@ -216,11 +216,13 @@ def analyze_frame(frame: pd.DataFrame, source_name: str = "demo") -> dict[str, A
             dies.append({"x": int(row.die_x), "y": int(row.die_y), "status": row.status,
                          "bin": None if pd.isna(bin_code) else int(bin_code)})
         status_counts = [{"status": status.title(), "count": int((wafer_frame.status == status).sum())} for status in ["PASS", "FAIL", "INACTIVE"]]
+        signals = _patterns(wafer_frame, limit=4)
         wafers.append({
             "wafer_id": str(wafer_id),
             "kpis": kpis,
             "dies": dies,
-            "patterns": _patterns(wafer_frame),
+            "patterns": signals[:3],
+            "rule_signals": signals,
             "zones": _zones(wafer_frame),
             "status_counts": status_counts,
         })
