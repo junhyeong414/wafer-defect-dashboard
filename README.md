@@ -117,34 +117,12 @@ pnpm build
 
 업로드 실패 시 기존 결과를 유지하고 오류를 표시합니다. 예제 데이터는 `DEMO MODE`, 서버 연결이 끊긴 로컬 미리보기는 `Backend unavailable`로 구분합니다. 로컬 미리보기에서는 규칙 점수와 구역 통계를 생성하지 않으며 분석 CSV 저장을 비활성화합니다.
 
-## 배포 준비: Render + Vercel
+## 배포 준비
 
-배포 구성 파일은 저장소 루트의 [`render.yaml`](render.yaml)과 [`vercel.json`](vercel.json)입니다. GitHub 저장소에서 각각 서비스를 가져와야 하며, 계정 로그인과 최초 배포 승인 단계는 사용자가 직접 진행해야 합니다.
+[시연 환경 설정과 검증 절차](docs/staging.md)를 먼저 확인하세요. 브랜치 Preview는 전용 Render Staging에 연결합니다. 운영 배포는 별도 승인 후 진행합니다.
 
-### 1. Render에 FastAPI 배포
-
-Render에서 `New` → `Web Service`를 선택하고 이 GitHub 저장소의 `main` 브랜치를 연결합니다. Blueprint를 사용하면 `render.yaml`을 기준으로 설정할 수 있습니다. 수동 설정 시 다음 값을 사용합니다.
-
-- Root Directory: `backend`
-- Runtime: `Python`
-- Build Command: `pip install -r requirements.txt`
-- Start Command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- Health Check Path: `/api/health`
-- `FRONTEND_ORIGINS`: 실제 Vercel 주소(예: `https://wafer-defect-dashboard.vercel.app`)
-
-배포가 끝나면 Render URL의 `https://...onrender.com/api/health`가 `{"status":"ok", ...}`를 반환하는지 확인합니다. Render Free 플랜은 유휴 시 sleep/cold start가 발생할 수 있습니다.
-
-### 2. Vercel에 React/Vite 배포
-
-Vercel에서 `Add New Project` → GitHub 저장소를 선택하고 `main` 브랜치를 연결합니다. `vercel.json`이 설치·빌드·정적 출력·SPA 새로고침 rewrite를 정의합니다. 프로젝트 환경변수에 다음을 추가합니다.
-
-- `VITE_API_BASE`: Render에서 발급된 API URL, 예: `https://wafer-defect-dashboard-api.onrender.com`
-
-환경변수를 저장한 뒤 Vercel을 재배포하면 CSV 업로드와 데모/분석 요청이 Render API로 전달됩니다. Vercel Preview URL을 함께 사용할 경우 Render의 `FRONTEND_ORIGINS`에 쉼표로 구분해 추가할 수 있습니다.
-
-### 배포 순서와 검증
-
-Render URL을 먼저 확보한 뒤 Vercel의 `VITE_API_BASE`에 넣고, 생성된 Vercel URL을 다시 Render의 `FRONTEND_ORIGINS`에 넣는 순서가 안전합니다. 이후 `/api/health`, 데모 모드, `sample_data/wafer_demo.csv` 업로드, 다중 wafer 전환, 통계 CSV 다운로드를 점검합니다. 실제 백엔드 연결이 끊기면 프론트엔드는 결과를 실제 업로드 분석으로 위장하지 않고 `DEMO MODE`와 `Backend unavailable`을 표시합니다.
+- [Vercel 설정](vercel.json)은 잠금 파일 설치, Vite 빌드, `dist` 출력과 SPA 새로고침을 구성합니다. Preview의 `VITE_API_BASE`에는 경로가 없는 HTTPS 백엔드 주소만 지정합니다. 배포 주소가 잘못됐거나 누락되면 업로드와 AI 전송을 막고 예시 데이터임을 표시합니다.
+- [Render 설정](render.yaml)은 백엔드 배포 기준입니다. `FRONTEND_ORIGINS`에는 허용할 프론트엔드 출처만 지정합니다. OpenAI 키와 개인별 시연 코드는 Render 서버에서만 설정합니다. 둘 중 하나라도 빠지면 일반 분석은 유지되고 OpenAI 조사는 비활성화됩니다.
 
 ## Wafermap 오픈소스 라이선스 검토
 

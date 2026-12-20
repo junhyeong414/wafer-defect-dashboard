@@ -13,7 +13,7 @@ Copy-Item .env.example .env -NoClobber
 
 기존 `.env`가 있다면 유지하고 필요한 항목만 편집합니다. 로컬에서는 `VITE_API_BASE=`로 비워 Vite 프록시를 사용합니다. 원격 서버를 이용할 때만 백엔드 주소를 지정합니다. 비밀값은 서버에서만 읽습니다. 키가 없는 기본 설정에서는 일반 대시보드를 쓸 수 있고 AI 채팅 전송은 비활성화됩니다.
 
-- **OpenAI** 모드는 `AGENT_PROVIDER=openai`, `OPENAI_API_KEY`, `OPENAI_MODEL=gpt-5.4-mini`를 설정합니다. [Function Calling](https://developers.openai.com/api/docs/guides/function-calling?api-mode=chat)과 JSON Schema 구조화 응답을 모두 지원하는 [Chat Completions 모델](https://developers.openai.com/api/docs/models/gpt-5.4-mini)을 사용하세요. API 요금이 발생할 수 있습니다. 질문, 웨이퍼 ID와 도구 요약이 외부로 전송되므로 승인된 데이터만 사용하세요. 프론트엔드 변수나 저장소에 키를 넣지 마세요.
+- **OpenAI** 모드는 `AGENT_PROVIDER=openai`, `OPENAI_API_KEY`, `AGENT_ACCESS_CODES`, `OPENAI_MODEL=gpt-5.4-mini`를 서버에서 설정합니다. [참가자 코드와 시연 한도](staging.md)를 확인하세요. [Function Calling](https://developers.openai.com/api/docs/guides/function-calling?api-mode=chat)과 JSON Schema 구조화 응답을 모두 지원하는 [Chat Completions 모델](https://developers.openai.com/api/docs/models/gpt-5.4-mini)을 사용하세요. API 요금이 발생할 수 있습니다. 질문, 웨이퍼 ID와 도구 요약이 외부로 전송되므로 승인된 데이터만 사용하세요. 프론트엔드 변수나 저장소에 키를 넣지 마세요.
 - **로컬** 모드는 `AGENT_PROVIDER=local`, `LOCAL_MODEL=qwen`으로 변경합니다. 키는 비워 둡니다. 별도 터미널에서 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13504)의 llama-server와 [Qwen3-4B-Instruct-2507 Q4_K_M](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) 모델을 사용해 아래 명령을 실행합니다. 모델과 실행 파일은 Git에 포함되지 않습니다. 서버는 이 컴퓨터의 8089 포트에만 연결됩니다.
 
 Windows CPU 검증 환경에서는 `llama-b13504-bin-win-cpu-x64.zip`을 `work/llm/llama13504`에 풀고 `Qwen3-4B-Instruct-2507-Q4_K_M.gguf`를 `work/llm/qwen4.gguf`로 저장했습니다. 다른 경로를 쓰면 아래 명령의 두 파일 경로를 바꿔 주세요.
@@ -56,12 +56,12 @@ Lot 혼합과 좌표 배치 불일치는 독립적으로 판단합니다. 제품
 
 ## 구조와 제한
 
-- `GET /api/agent/status`는 설정 여부를 반환합니다. 실제 모델 연결은 질문 전송 시 검사합니다. `GET /api/demo`와 `POST /api/analyze`가 성공하면 AI 설정 시 임의의 `agent.session_id`를 발급합니다. 원시 맵은 별도의 LLM 입력으로 전송하지 않습니다. 파일마다 세션이 다르고 유효 시간은 생성 후 30분입니다. 프로세스 메모리에 최근 12개, 전체 60만 Die까지 보관하며 오래된 항목을 먼저 제거합니다. 만료된 데이터는 다음 요청 시 정리합니다. 단일 서버 프로세스용입니다.
+- `GET /api/agent/status`는 설정 여부를 반환합니다. 실제 모델 연결은 질문 전송 시 검사합니다. `GET /api/demo`와 `POST /api/analyze`가 성공하고 AI가 활성화돼 있으면 임의의 `agent.session_id`를 발급합니다. 보호 모드에서는 유효한 개인 코드가 있어야 발급됩니다. 업로드·데모와 조사 요청에 동일한 `Authorization: Bearer <개인 코드>`를 사용합니다. 원시 맵은 별도의 LLM 입력으로 전송하지 않습니다. 파일마다 세션이 다르고 유효 시간은 생성 후 30분입니다. 프로세스 메모리에 최근 12개, 전체 60만 Die까지 보관하며 오래된 항목을 먼저 제거합니다. 만료된 데이터는 다음 요청 시 정리합니다. 단일 서버 프로세스용입니다.
 - `POST /api/agent/investigate`에 `session_id`, `wafer_id`, `question`을 JSON으로 전달합니다. 선택 항목 `wafer_ids`는 순위와 중첩의 대상 ID 목록입니다. 생략하면 전체 파일을 사용합니다. 빈 목록, 중복 또는 파일에 없는 ID는 422로 거부합니다. 상태·Bin 표시 필터는 적용하지 않습니다. 기본 응답은 steps와 report가 포함된 JSON입니다. `?stream=true`는 완료된 단계마다 step을 보내고 report 또는 error로 끝나는 NDJSON입니다. 세션 ID는 접근 토큰처럼 보호하세요. AI 대화는 최근 12건을 화면에서만 유지하고 매 질문은 별도 조사로 처리합니다.
 - 모델이 여러 함수를 한 번에 요청하면 전체 목록을 먼저 검증합니다. 통과한 호출을 순서대로 처리합니다. 실행 중 오류가 생기면 앞서 완료된 단계까지만 로그에 남기고 보고서를 만들지 않습니다.
 - [agent.py](../backend/agent.py)가 질문과 이전 호출의 관찰 요약에 따라 모델에 다음 함수를 요청합니다. 질문에 명시된 항목을 빠뜨리지 않도록 종료 가능 여부와 허용 목록을 제한합니다. 최저 수율이 요구되면 순위 결과를 받은 후에만 개별 대상 분석을 허용합니다. 모델이 요청한 도구만 실행합니다. 중복·비허용 호출이나 잘못된 ID는 거부합니다. `submit_investigation`은 분석을 끝내는 제어 신호입니다.
 - [report.py](../backend/report.py)는 실제 계산으로 관찰 결과와 근거를 작성합니다. 모델은 구조화된 응답으로 핵심 근거와 공학적 가설·조치의 우선순위를 선택합니다. 근거 번호와 점검 항목을 검증한 뒤 허용된 한국어 문구로 조립합니다. 수치와 원인에 대한 자유 서술은 최종 보고서에 들어가지 않습니다. 임의 장비 이력이나 공정 원인 확정, 학습된 불량 분류 모델은 지원하지 않습니다.
-- 1회 조사당 도구 선택 루프 7회, 분석 호출 상한 8개, 동시에 1개씩 실행합니다. 마지막 보고서 작성과 출력 한도 초과 시 선택·작성 단계별 1회 재시도를 포함해 최대 10번 모델을 호출합니다. 호출당 문맥은 JSON 24,000바이트 이내, 생성은 OpenAI 900토큰, 로컬 180토큰까지입니다. 전체 시간 제한은 OpenAI 100초, 로컬 300초입니다. 프로세스당 시간당 60회로 모델 요청을 제한합니다. 금액 단위 결제 차단은 제공하지 않습니다. 로컬 개발용이며 공개 서비스 전에는 사용자 인증, 영속 세션·공유 할당량과 운영 비용 관리가 필요합니다.
+- 1회 조사당 도구 선택 루프 7회, 분석 호출 상한 8개, 동시에 1개씩 실행합니다. 마지막 보고서 작성과 출력 한도 초과 시 선택·작성 단계별 1회 재시도를 포함해 최대 10번 모델을 호출합니다. 호출당 문맥은 JSON 24,000바이트 이내, 생성은 OpenAI 900토큰, 로컬 180토큰까지입니다. 전체 시간 제한은 OpenAI 100초, 로컬 300초입니다. 보호 모드에서는 한 시간에 개인 코드당 20회, 프로세스 전체 60회까지 모델 요청을 허용합니다. 동시에 개인당 조사 1개, 전체 2개까지 실행합니다. [추정 비용 제한](staging.md)은 프로세스 재시작 시 초기화됩니다.
 
 ### 도구 계약
 
@@ -111,7 +111,9 @@ python -m unittest tests.test_system -v
 
 기본 테스트는 API 비용 없이 실행합니다. 에이전트 단위 테스트는 모의 모델 응답으로 검증하고, 별도 LiveAgentTests는 실제 로컬 모델에 질문을 보냅니다. RUN_LOCAL_LLM을 설정하지 않으면 실제 모델 테스트는 건너뜁니다. 통합 테스트는 5개 CSV를 TypeScript와 Python으로 각각 분석해 Lot 구성과 좌표별 집계를 대조합니다.
 
-## 최종 통합 검증
+## 이전 로컬 검증 기록 (f2a3c6c)
+
+수정한 [시연 환경 설정과 검증 절차](staging.md)에서 현재의 인증 방식, 한도 및 배포 전제를 확인하세요.
 
 **로컬 초기 조사 시연 GO. 현재 상태로 main 병합 및 공개 운영 전환 NO-GO.** 검증 범위는 개발 서버, 저장소의 표본과 로컬 모델입니다. 공정의 원인 진단이나 학습된 불량 분류 성능을 검증한 결과로 사용할 수 없습니다.
 
