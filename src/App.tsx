@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { InspectionPanel } from './InspectionPanel'
+import { apiBase, authHeaders } from './api'
 import { csvCell } from './report'
 import { YieldAgent } from './YieldAgent'
 import { useWaferSelection } from './LotScope'
@@ -33,7 +34,8 @@ import {
 } from 'lucide-react'
 import type { Analysis, DieStatus, Pattern, Wafer } from './types'
 
-const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
+const API_BASE = apiBase(import.meta.env.VITE_API_BASE, location.hostname)
+const missingApi = 'VITE_API_BASE 설정이 없거나 올바르지 않습니다. 배포 환경의 분석 서버 주소를 확인하세요.'
 
 const fallbackAnalysis: Analysis = {
   source: 'DEMO / backend unavailable',
@@ -63,11 +65,13 @@ function formatPercent(value: number | null | undefined) {
   return `${value.toFixed(1)}%`
 }
 
-async function requestAnalysis(signal: AbortSignal, file?: File): Promise<Analysis> {
+async function requestAnalysis(signal: AbortSignal, file?: File, code = ''): Promise<Analysis> {
+  if (API_BASE === null) throw new Error(missingApi)
   const body = new FormData()
   if (file) body.append('file', file)
   const response = await fetch(`${API_BASE}/api/${file ? 'analyze' : 'demo'}`,
-    file ? { method: 'POST', body, signal } : { signal })
+    { signal, headers: authHeaders(code), redirect: 'error', cache: 'no-store',
+      ...(file ? { method: 'POST', body } : {}) })
   const payload = await response.json().catch(() => null)
   if (!response.ok || !payload?.wafers?.length) {
     const detail = payload?.detail
@@ -100,6 +104,20 @@ const navigation = [
 function App() {
   const inputRef = useRef<HTMLInputElement>(null)
   const request = useRef<AbortController | null>(null)
+  const sourceFile = useRef<File | undefined>(undefined)
+  const [code, setCode] = useState('')
+
+  async function unlock(value: string) {
+    if (loading || mode === 'local') return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    const payload = await requestAnalysis(controller.signal, sourceFile.current, value)
+    if (controller.signal.aborted) return
+    if (!payload.agent?.session_id) throw new Error('AI 서버 설정을 확인한 뒤 다시 시도하세요.')
+    setAnalysis(payload)
+    setCode(value)
+  }
   const [analysis, setAnalysis] = useState<Analysis>(fallbackAnalysis)
   const [revision, setRevision] = useState(0)
   const [activeNav, setActiveNav] = useState('overview')
@@ -157,8 +175,9 @@ function App() {
     request.current = controller
     setLoading(file ? `${file.name} 업로드 및 분석 중…` : '예제 데이터를 불러오는 중…')
     try {
-      const payload = await requestAnalysis(controller.signal, file)
+      const payload = await requestAnalysis(controller.signal, file, code)
       if (controller.signal.aborted) return
+      sourceFile.current = file
       setAnalysis(payload)
       selection.setIds(null)
       setSelectedWafer(payload.current_wafer_id)
@@ -174,6 +193,8 @@ function App() {
           : reason instanceof Error ? reason.message : '업로드를 처리하지 못했습니다.'
         setError(`${file.name} 업로드 실패 · ${message}`)
       } else {
+        setCode('')
+        sourceFile.current = undefined
         setAnalysis(fallbackAnalysis)
         selection.setIds(null)
         setSelectedWafer(fallbackAnalysis.wafer_id)
@@ -300,7 +321,7 @@ function App() {
             </div>}
             {isDemoMode && <div className="demo-banner mt-6"><FlaskConical size={17} className="shrink-0 text-amber-600" />
               <div><strong>DEMO MODE</strong>{mode === 'local'
-                ? loading ? '로컬 미리보기입니다.' : 'Backend unavailable · 서버 연결에 실패해 로컬 미리보기를 표시합니다.'
+                ? loading ? '로컬 미리보기입니다.' : API_BASE === null ? missingApi : 'Backend unavailable · 서버 연결에 실패해 로컬 미리보기를 표시합니다.'
                 : '생성된 샘플 데이터입니다. 실제 분석을 위해 CSV를 업로드하세요.'}</div>
             </div>}
             {error && <div role="alert" className="mt-6 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
@@ -316,7 +337,7 @@ function App() {
               <KpiCard label="Edge risk" value={formatPercent(currentWafer.zones.find((zone) => zone.zone === 'Edge' && zone.total)?.fail_rate)} delta="Rule-based zone signal" tone="amber" icon={<Zap size={17} />} />
             </section>
 
-            <YieldAgent key={revision} analysis={analysis} selection={selection} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE}
+            <YieldAgent key={revision} analysis={analysis} selection={selection} wafer={currentWafer.wafer_id} active={activeNav === 'agent'} api={API_BASE ?? ''} code={code} unlock={unlock} loading={!!loading}
               open={id => {
                 const match = wafers.find(w => w.wafer_id === id)
                 if (match) selectWafer(match)
@@ -345,7 +366,7 @@ function App() {
               <div id="schema" className="panel p-5 md:p-6">
                 <div className="flex items-start justify-between">
                   <div><div className="eyebrow">Ingest contract</div><h2 className="mt-1 text-lg font-semibold text-slate-900">CSV schema</h2></div>
-                  <a href={`${API_BASE}/api/demo/csv`} target="_blank" rel="noopener" className="button-icon" title="Download demo CSV" aria-label="Download demo CSV"><FileDown size={16} /></a>
+                  <a href={API_BASE === null ? undefined : `${API_BASE}/api/demo/csv`} target="_blank" rel="noopener" className="button-icon" title="Download demo CSV" aria-label="Download demo CSV"><FileDown size={16} /></a>
                 </div>
                 <div className="mt-4 space-y-2">{(analysis.schema.length ? analysis.schema : [{ field: 'wafer_id', type: 'string', required: 'yes', description: 'Wafer identifier' }, { field: 'die_x', type: 'integer', required: 'yes', description: 'X coordinate' }, { field: 'die_y', type: 'integer', required: 'yes', description: 'Y coordinate' }, { field: 'status', type: 'PASS | FAIL | INACTIVE', required: 'yes', description: 'Test result' }, { field: 'bin', required: 'no', description: 'Optional integer bin code' }]).map((field) => <div key={field.field} className="flex items-center gap-3 rounded-lg border border-line bg-slate-50 px-3 py-2.5"><div className="min-w-[76px] font-mono text-[11px] text-signal">{field.field}</div><div className="flex-1 text-[11px] text-slate-500">{field.description}</div><div className="font-mono text-[10px] text-slate-600">{field.required === 'yes' ? 'REQ' : 'OPT'}</div></div>)}</div>
                 <div className="mt-5 flex gap-2 text-[11px] text-slate-500"><ShieldCheck size={14} className="text-mint" /><span>20 MB · 500,000 rows maximum. Use unique integer coordinates per wafer.</span></div>

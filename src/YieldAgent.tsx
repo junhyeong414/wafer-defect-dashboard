@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { authHeaders } from './api'
 import { ArrowUp, Bot, LoaderCircle, RefreshCw } from 'lucide-react'
 import type { Analysis } from './types'
 import { InvestigationReport } from './InvestigationReport'
@@ -15,16 +16,19 @@ const examples = [
 
 type Step = { name: string; scope: string; wafer_ids: string[]; highlight: string; data: unknown }
 type Turn = { question: string; wafer: string; ids?: string[]; report?: Report; error?: string; steps?: Step[] }
-type Props = { analysis: Analysis; selection: WaferSelection; wafer: string; api: string; active: boolean; open: (id: string) => void }
+type Props = { code: string; unlock: (code: string) => Promise<void>; loading: boolean; analysis: Analysis; selection: WaferSelection; wafer: string; api: string; active: boolean; open: (id: string) => void }
 
-export function YieldAgent({ analysis, selection, wafer, api, active, open }: Props) {
+export function YieldAgent({ analysis, selection, wafer, api, active, open, code, unlock, loading }: Props) {
   const agent = analysis.agent
+  const [entry, setEntry] = useState('')
+  const [accessError, setAccessError] = useState('')
+  const [expired, setExpired] = useState(false)
   const [text, setText] = useState('')
   const [history, setHistory] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
   const controller = useRef<AbortController | null>(null)
   const log = useRef<HTMLDivElement>(null)
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => () => { controller.current?.abort(); controller.current = null }, [])
   useEffect(() => {
     if (!log.current) return
     const report = log.current.querySelector('article:last-child [data-report]')
@@ -34,27 +38,52 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open }: Pr
   }, [history, active])
   if (!active) return null
 
+  const locked = !agent?.session_id || expired || loading
+  async function authenticate() {
+    if (busy || loading) return
+    const value = entry.trim()
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(value) || value.startsWith('sk-')) {
+      setAccessError('개인 시연 코드를 확인하세요. API 키는 입력하지 마세요.')
+      return
+    }
+    setBusy(true)
+    setAccessError('')
+    try {
+      await unlock(value)
+      setEntry('')
+      setExpired(false)
+      setHistory([])
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : '시연 코드 확인에 실패했습니다.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function send() {
     const ids = selection.selected.length === analysis.wafers.length ? undefined : selection.selected.map(w => w.wafer_id)
     void ask(text, wafer, ids)
   }
   async function ask(question: string, target: string, ids?: string[]) {
-    if (busy || !question.trim() || !agent?.session_id || ids?.length === 0) return
+    if (busy || locked || !question.trim() || !agent?.session_id || ids?.length === 0) return
     const request = new AbortController()
     controller.current = request
+    const timer = setTimeout(() => request.abort(), agent.provider === 'local' ? 330000 : 150000)
     const turn = { question: question.trim(), wafer: target, ids }
     setText('')
     setBusy(true)
     setHistory(prev => [...prev.slice(-11), turn])
     const update = (data: Partial<Turn>) => {
-      if (!request.signal.aborted) setHistory(prev => [...prev.slice(0, -1), { ...prev[prev.length - 1], ...data }])
+      if (controller.current === request) setHistory(prev => [...prev.slice(0, -1), { ...prev[prev.length - 1], ...data }])
     }
     try {
       const response = await fetch(api + '/api/agent/investigate?stream=true', {
-        method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
+        method: 'POST', redirect: 'error', signal: request.signal,
+        headers: { 'Content-Type': 'application/json', ...authHeaders(code) },
         body: JSON.stringify({ question: turn.question, wafer_id: target, wafer_ids: ids, session_id: agent.session_id }),
       })
       if (!response.ok) {
+        if (response.status === 410 || response.status === 401) setExpired(true)
         const payload = await response.json()
         update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
         return
@@ -68,17 +97,20 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open }: Pr
         const lines = (buffer + value).split('\n')
         buffer = lines.pop()!
         for (const line of lines) {
+          if (!line.trim()) continue
           const event = JSON.parse(line)
           if (event.error) return update({ error: event.error })
           if (event.report) return update({ report: event.report })
+          if (!event.step?.name) throw new Error('invalid step')
           steps.push(event.step)
           update({ steps: [...steps] })
         }
       }
     } catch {
-      update({ error: '분석 서버 연결이 끊겼습니다. 연결 후 다시 시도하세요.' })
+      update({ error: request.signal.aborted ? '조사 응답 시간이 초과되었습니다. 다시 시도하세요.' : '분석 서버 연결이 끊겼습니다. 연결 후 다시 시도하세요.' })
     } finally {
-      if (!request.signal.aborted) setBusy(false)
+      clearTimeout(timer)
+      if (controller.current === request) setBusy(false)
     }
   }
 
@@ -98,8 +130,19 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open }: Pr
       {!selection.selected.length ? <p role="status" className="text-amber-800">Stacked Wafer Map에서 분석할 웨이퍼를 선택하세요.</p>
         : !selection.ids.has(wafer) && <p className="text-amber-800">현재 웨이퍼 {wafer}는 선택 범위 밖입니다. 단일 분석은 상단의 현재 웨이퍼를 사용합니다.</p>}
     </div>
-    {!agent?.session_id && <p role="status" className="demo-banner mt-4">{agent
-      ? 'AI 미설정 · 서버에 OPENAI_API_KEY를 설정하거나 로컬 모델을 연결한 뒤 데이터를 다시 불러오세요.'
+    {agent?.enabled && agent.access_required && (!agent.session_id || expired) &&
+      <form className="mt-4 space-y-2 text-xs" onSubmit={event => { event.preventDefault(); void authenticate() }}>
+        <label className="block" htmlFor="agent-code">개인 시연 코드 · OpenAI API 키는 입력하지 마세요.</label>
+        <div className="flex flex-wrap gap-2">
+          <input id="agent-code" type="password" autoComplete="off" maxLength={128} value={entry}
+            className="min-w-0 rounded-lg border border-line px-3 py-2" onChange={e => setEntry(e.target.value)} />
+          <button className="button-secondary" disabled={loading || busy || !entry.trim()}>시연 연결</button>
+        </div>
+        <p>연결 시 현재 파일 또는 예제를 분석 서버에 다시 불러옵니다. 공용 PC에서는 사용 후 새로고침하세요.</p>
+        {accessError && <p role="alert" className="text-red-700">{accessError}</p>}
+      </form>}
+    {!agent?.enabled && <p role="status" className="demo-banner mt-4">{agent
+      ? 'AI 미설정 · 서버의 모델과 접근 설정을 확인한 뒤 데이터를 다시 불러오세요.'
       : 'AI 세션을 사용할 수 없습니다. 백엔드 연결 후 데이터를 다시 불러오세요.'}</p>}
     <div ref={log} role="log" aria-label="조사 대화" className="my-4 max-h-[52vh] space-y-5 overflow-y-auto">
       {!history.length && <div className="rounded-xl border border-line bg-slate-50 p-4">
@@ -114,7 +157,7 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open }: Pr
           <div className="mb-1 text-xs text-blue-700">질문 · {turn.wafer}</div>{turn.question}
         </div>
         {turn.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-red-700">
-          {turn.error}<button disabled={busy} className="button-secondary" onClick={() => ask(turn.question, turn.wafer, turn.ids)}>
+          {turn.error}<button disabled={busy || locked} className="button-secondary" onClick={() => ask(turn.question, turn.wafer, turn.ids)}>
             <RefreshCw size={13} />다시 시도</button></div>}
         {turn.steps?.map((step, index) => <details className="rounded-lg border border-line bg-slate-50 p-3 text-xs" key={index}>
           <summary className="cursor-pointer text-slate-700"><span className="mr-2 text-emerald-700">완료</span>
@@ -135,8 +178,8 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open }: Pr
             send()
           }
         }} />
-      <button aria-label="질문 전송" className="button-primary disabled:opacity-40" disabled={busy || !text.trim() || !agent?.session_id || !selection.selected.length}><ArrowUp size={17} /></button>
+      <button aria-label="질문 전송" className="button-primary disabled:opacity-40" disabled={busy || locked || !text.trim() || !selection.selected.length}><ArrowUp size={17} /></button>
     </form>
-    <p className="mt-2 text-xs text-slate-500">질문마다 새 조사를 시작합니다. {agent?.provider === 'openai' && '질문, 웨이퍼 ID 및 요약 결과가 OpenAI에 전송됩니다.'}</p>
+    <p className="mt-2 text-xs text-slate-500">질문마다 새 조사를 시작합니다. {agent?.provider === 'openai' && '질문 시 질문 내용, 웨이퍼 ID와 분석 요약이 OpenAI에 전송됩니다. 외부 전송이 허용된 데이터만 사용하세요.'}</p>
   </section>
 }

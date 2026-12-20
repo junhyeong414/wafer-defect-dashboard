@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import Plot from 'react-plotly.js'
+import Plot from './Plot'
 import { binPareto, quadrantAnalysis, yieldComparison } from './analytics'
 import type { Quadrant } from './analytics'
 import { binLabel } from './inspection'

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Plot from 'react-plotly.js'
+import Plot from './Plot'
 import { stackedWafer } from './analytics'
 import type { Wafer } from './types'
 

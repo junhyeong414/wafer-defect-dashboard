@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Plot from 'react-plotly.js'
+import Plot from './Plot'
 import { Crosshair, X } from 'lucide-react'
 import { binLabel, mapBounds, statusColors, visibleDies } from './inspection'
 import type { Bin, BinNames, Filters } from './inspection'
