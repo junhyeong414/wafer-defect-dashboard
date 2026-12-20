@@ -20,3 +20,7 @@ htmlcov/
 work/
 outputs/
 *.zip
+*.gguf
+*.gguf.part
+*.exe
+*.dll

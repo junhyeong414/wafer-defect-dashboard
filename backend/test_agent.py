@@ -306,6 +306,30 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("agent", response.json())
             create.assert_not_called()
 
+    def test_local_stream_progress_and_failed_tool(self):
+        with patch.dict(os.environ, AGENT_PROVIDER="local"), \
+                patch.object(agent, "completion", return_value=action("rank_wafers_by_yield")), \
+                patch.object(agent.yield_tools, "execute", side_effect=RuntimeError("private")):
+            response = client.post("/api/agent/investigate?stream=true&progress=true", json=self.body)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[:2], [{"progress": "waiting"},
+                                     {"progress": "running", "tool": "rank_wafers_by_yield", "number": 1}])
+        self.assertEqual(set(events[-1]), {"error"})
+        self.assertNotIn("private", response.text)
+        self.assertFalse(any("step" in e or "report" in e for e in events))
+
+    def test_local_transport_never_falls_back_to_cloud(self):
+        with patch.dict(os.environ, AGENT_PROVIDER="local", LOCAL_MODEL="qwen"):
+            for error, detail in [(httpx.ConnectError("offline"), "llama-server"), (httpx.ReadTimeout("slow"), "초과")]:
+                with patch.object(httpx.AsyncClient, "post", side_effect=error) as post:
+                    response = self.post()
+                    self.assertEqual(response.status_code, 502)
+                    self.assertIn(detail, response.json()["detail"])
+                    self.assertEqual(post.call_count, 1)
+                    self.assertEqual(post.call_args.args[0], "http://127.0.0.1:8089/v1/chat/completions")
+                    self.assertEqual(post.call_args.kwargs["headers"], {})
+                    self.assertNotIn("report", response.json())
+
     def test_message_delivery(self):
         with patch.object(agent, "completion", side_effect=[action("get_wafer_summary", wafer_id="A"),
                           action("submit_investigation"), draft()]) as call:

@@ -2,6 +2,17 @@
 
 반도체 웨이퍼 불량 분석 대시보드입니다. CSV를 업로드하면 FastAPI가 유효성을 검사하고 pandas/NumPy로 수율, 방사형 구역, 공간 패턴을 계산합니다. 프론트엔드는 React + TypeScript + Tailwind CSS + Plotly로 웨이퍼맵과 분석 결과를 보여줍니다.
 
+## Windows에서 무료 로컬 Qwen 사용
+
+프로젝트 폴더에서 처음 한 번 설치한 뒤 실행합니다. API 키 없이 로컬에서 분석합니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-local-agent.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-local-agent.ps1
+```
+
+준비 완료 후 [WaferIQ](http://localhost:5173)에서 CSV를 업로드하고 AI Yield Agent를 선택하세요. 종료는 Ctrl+C 또는 다른 PowerShell에서 같은 실행 명령 끝에 `-Stop`을 붙입니다. [설치 조건과 문제 해결](docs/local-agent.md) 및 [실제 모델 검증 기록](docs/local-verification.md)을 참고하세요.
+
 ## 현재 구현된 기능
 
 **[AI Yield Agent 실행 안내](docs/yield-agent.md)** 에서 서버 환경변수, OpenAI 및 로컬 Qwen 설정, 다단계 조사 시연, 공개 표본과 테스트 방법을 확인할 수 있습니다.

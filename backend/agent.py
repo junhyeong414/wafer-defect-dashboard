@@ -146,6 +146,10 @@ async def completion(messages, **options):
         if exc.response.status_code >= 500:
             raise AgentError("모델 서비스 일시 장애 · 잠시 후 다시 시도하세요.") from None
         raise AgentError("모델 요청이 거절되었습니다. 서버의 모델 설정을 확인하세요.") from None
+    except httpx.ConnectError:
+        if local:
+            raise AgentError("로컬 Qwen 연결 실패 · llama-server(127.0.0.1:8089)를 시작한 뒤 다시 시도하세요.") from None
+        raise AgentError("모델 서버에 연결할 수 없습니다. 다시 시도하세요.") from None
     except httpx.TimeoutException:
         raise AgentError("모델 응답 시간이 초과되었습니다. 다시 시도하세요.") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
@@ -221,6 +225,7 @@ def validated_calls(message, tools, steps, target, session):
 async def execute_calls(batch, session, steps, scope, messages):
     for call_id, name, args in batch:
         wafers = scope if name in yield_tools.LOT else session.wafers
+        yield {"progress": "running", "tool": name, "number": len(steps) + 1}
         try:
             step = await asyncio.to_thread(yield_tools.execute, wafers, name, args)
         except Exception:
@@ -275,7 +280,7 @@ def finish_tool():
 
 def choices(question, steps, current):
     # Coverage guard for explicit requests. Never execute a tool on the model's behalf.
-    lowest = bool(re.search(r"가장\s*낮|최저|lowest|worst", question, re.I)) and bool(re.search(r"수율|yield", question, re.I))
+    lowest = bool(re.search(r"가장\s*(?:수율[이가]?\s*)?낮|최저|lowest|worst", question, re.I)) and bool(re.search(r"수율|yield", question, re.I))
     broad = bool(re.search(r"종합|불량\s*특징|comprehensive", question, re.I))
     rank = next((s["data"] for s in steps if s["name"] == "rank_wafers_by_yield"), None)
     target = rank["lowest"] if lowest and rank else None
@@ -325,9 +330,17 @@ async def investigation(body, session, scope):
         tools, target = choices(body.question, steps, body.wafer_id)
         if not tools:
             break
+        yield {"progress": "followup" if steps else "waiting"}
         options = dict(tools=tools, tool_choice="required", parallel_tool_calls=False)
+        # Qwen can start drafting prose instead of the next call after tool results.
+        # Keep the original calls and observations intact for all follow-ups.
+        prompt = messages
+        if steps and status()["provider"] == "local":
+            prompt = [*messages, {"role": "user", "content": (
+                "Use the tool results above. Return exactly one remaining function call, "
+                "without explanation. Use {} for no arguments. The report comes later.")}]
         try:
-            message = await model(session.owner, messages, **options)
+            message = await model(session.owner, prompt, **options)
         except OutputLimit:
             # Retry once with compact evidence. The model must still emit a real function call.
             if retried:
@@ -346,6 +359,7 @@ async def investigation(body, session, scope):
             yield event
     else:
         raise AgentError("최대 조사 단계에 도달했습니다. 질문 범위를 좁혀 주세요.")
+    yield {"progress": "reporting"}
     result = await draft_report(body, session, steps)
     yield {"answer": "조사 완료", "steps": steps, "report": result}
 
@@ -363,7 +377,8 @@ async def events(body, session, scope):
 
 
 @router.post("/investigate")
-async def investigate(body: Question, stream: bool = False, authorization: str | None = Header(None)):
+async def investigate(body: Question, stream: bool = False, progress: bool = False,
+                      authorization: str | None = Header(None)):
     if not status()["enabled"]:
         raise HTTPException(503, "AI 사용 설정을 확인하세요. 일반 웨이퍼 분석은 계속 이용할 수 있습니다.")
     session = sessions.get(body.session_id, access.identity(authorization))
@@ -373,7 +388,8 @@ async def investigate(body: Question, stream: bool = False, authorization: str |
     if stream:
         async def lines():
             async for event in events(body, session, scope):
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+                if progress or "progress" not in event:
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
         return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
     async for event in events(body, session, scope):
         if "error" in event:

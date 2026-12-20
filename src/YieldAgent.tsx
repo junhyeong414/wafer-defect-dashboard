@@ -26,6 +26,7 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open, code
   const [text, setText] = useState('')
   const [history, setHistory] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
   const controller = useRef<AbortController | null>(null)
   const log = useRef<HTMLDivElement>(null)
   useEffect(() => () => { controller.current?.abort(); controller.current = null }, [])
@@ -46,6 +47,7 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open, code
       setAccessError('개인 시연 코드를 확인하세요. API 키는 입력하지 마세요.')
       return
     }
+    setProgress('시연 연결 중…')
     setBusy(true)
     setAccessError('')
     try {
@@ -71,21 +73,23 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open, code
     const timer = setTimeout(() => request.abort(), agent.provider === 'local' ? 330000 : 150000)
     const turn = { question: question.trim(), wafer: target, ids }
     setText('')
+    setProgress('AI 응답 대기 중…')
     setBusy(true)
     setHistory(prev => [...prev.slice(-11), turn])
     const update = (data: Partial<Turn>) => {
       if (controller.current === request) setHistory(prev => [...prev.slice(0, -1), { ...prev[prev.length - 1], ...data }])
     }
     try {
-      const response = await fetch(api + '/api/agent/investigate?stream=true', {
+      const response = await fetch(api + '/api/agent/investigate?stream=true&progress=true', {
         method: 'POST', redirect: 'error', signal: request.signal,
         headers: { 'Content-Type': 'application/json', ...authHeaders(code) },
         body: JSON.stringify({ question: turn.question, wafer_id: target, wafer_ids: ids, session_id: agent.session_id }),
       })
       if (!response.ok) {
         if (response.status === 410 || response.status === 401) setExpired(true)
-        const payload = await response.json()
-        update({ error: typeof payload.detail === 'string' ? payload.detail : '질문 또는 대상 웨이퍼를 확인하세요.' })
+        const payload = await response.json().catch(() => null)
+        const message = response.status >= 500 ? '분석 서버 연결 및 실행 상태를 확인하고 다시 시도하세요.' : '질문 또는 대상 웨이퍼를 확인하세요.'
+        update({ error: typeof payload?.detail === 'string' ? payload.detail : message })
         return
       }
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
@@ -99,10 +103,18 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open, code
         for (const line of lines) {
           if (!line.trim()) continue
           const event = JSON.parse(line)
+          if (controller.current !== request) return
+          if (event.progress) {
+            if (event.progress === 'running') setProgress(`${event.number}. ${event.tool} 실행 중…`)
+            if (event.progress === 'followup') setProgress('추가 분석 검토 중 · AI 응답 대기 중…')
+            if (event.progress === 'reporting') setProgress('조사 보고서 작성 및 근거 검증 중…')
+            continue
+          }
           if (event.error) return update({ error: event.error })
           if (event.report) return update({ report: event.report })
           if (!event.step?.name) throw new Error('invalid step')
           steps.push(event.step)
+          setProgress(`${steps.length}. ${event.step.name} 실행 완료`)
           update({ steps: [...steps] })
         }
       }
@@ -167,7 +179,7 @@ export function YieldAgent({ analysis, selection, wafer, api, active, open, code
         {turn.report && <InvestigationReport key={turn.question + turn.wafer} report={turn.report} ids={turn.steps?.flatMap(s => s.wafer_ids) ?? []} open={open}/>}
       </article>)}
     </div>
-    {busy && <p role="status" className="mb-3 flex items-center gap-2 text-xs text-signal"><LoaderCircle className="animate-spin" size={15}/>조사 중…</p>}
+    {busy && <p role="status" className="mb-3 flex items-center gap-2 text-xs text-signal"><LoaderCircle className="animate-spin" size={15}/>{progress}</p>}
     <form className="flex items-end gap-2 rounded-xl border border-line p-2 focus-within:border-blue-500"
       onSubmit={e => { e.preventDefault(); send() }}>
       <textarea rows={2} aria-label="조사 질문" maxLength={1200} className="min-w-0 flex-1 resize-none p-2 text-sm focus:outline-none"

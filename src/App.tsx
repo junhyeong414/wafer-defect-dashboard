@@ -162,7 +162,7 @@ function App() {
     navigate('map')
   }
 
-  async function load(file?: File) {
+  async function load(file?: File, initial = false) {
     setToast('')
     setError('')
     request.current?.abort()
@@ -184,7 +184,7 @@ function App() {
       setMode(file ? 'uploaded' : 'demo')
       setRevision(n => n + 1)
       setCompare(false)
-      setActiveNav('overview')
+      if (!initial) setActiveNav('overview')
       if (file) setToast(`${file.name} 분석 완료 · 웨이퍼 ${payload.wafers.length}장`)
     } catch (reason) {
       if (controller.signal.aborted) return
@@ -201,7 +201,7 @@ function App() {
         setMode('local')
         setRevision(n => n + 1)
         setCompare(false)
-        setActiveNav('overview')
+        if (!initial) setActiveNav('overview')
       }
     } finally {
       if (!controller.signal.aborted) setLoading('')
@@ -209,7 +209,8 @@ function App() {
   }
 
   useEffect(() => {
-    void load()
+    // Do not navigate away if the user opened the agent during initial loading.
+    void load(undefined, true)
     return () => request.current?.abort()
   }, [])
 
